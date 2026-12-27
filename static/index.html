@@ -373,6 +373,14 @@
                     <option value="none">None</option>
                   </select>
                 </div>
+                <div class="form-group" style="width: 112px;">
+                  <label for="contact-rebate-select">Rebate Tint</label>
+                  <select id="contact-rebate-select" class="form-control" onchange="schedulePreviewUpdate()">
+                    <option value="auto">Auto</option>
+                    <option value="amber">Amber (Color)</option>
+                    <option value="silver">Silver (B&W)</option>
+                  </select>
+                </div>
               </div>
 
               <div class="form-row align-end">
@@ -388,7 +396,7 @@
                 </div>
                 <div class="option-strip flex-1">
                   <label class="checkbox-label" title="Rotate portrait frames horizontally">
-                    <input type="checkbox" id="contact-opt-rotate" onchange="schedulePreviewUpdate()">
+                    <input type="checkbox" id="contact-opt-rotate" checked onchange="schedulePreviewUpdate()">
                     <span>Rotate portraits</span>
                   </label>
                   <label class="checkbox-label">

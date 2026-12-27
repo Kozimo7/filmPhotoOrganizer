@@ -328,6 +328,7 @@ function getContactConfigPayload() {
     rows_per_sheet: parseInt(document.getElementById('contact-rows-input').value) || 6,
     theme: document.getElementById('contact-theme-select').value,
     numbering_style: document.getElementById('contact-numbering-select').value,
+    rebate_tint: document.getElementById('contact-rebate-select').value,
     rotate_portrait: document.getElementById('contact-opt-rotate').checked,
     show_header: document.getElementById('contact-opt-header').checked,
     show_captions: document.getElementById('contact-opt-captions').checked,
