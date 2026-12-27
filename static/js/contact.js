@@ -218,7 +218,7 @@ function updateContactUI() {
   totalPreviewPages = Math.max(1, Math.ceil(count / perSheet));
 
   document.getElementById('generate-contact-btn').disabled = count === 0 || isContactGenerating;
-  document.getElementById('contact-status-text').textContent = 
+  document.getElementById('contact-status-text').textContent =
     count > 0 ? `Loaded ${count} photos • ${totalPreviewPages} sheet${totalPreviewPages > 1 ? 's' : ''} (${cols}×${rows} grid)` : 'Ready. Select a folder to begin.';
 }
 
@@ -400,7 +400,7 @@ async function requestPreviewUpdate(force = false) {
 }
 
 function updatePaginationState() {
-  document.getElementById('preview-page-indicator').textContent = 
+  document.getElementById('preview-page-indicator').textContent =
     contactPhotos.length > 0 ? `Sheet ${previewPageIndex + 1} / ${totalPreviewPages}` : 'Sheet 1 / 1';
   document.getElementById('preview-prev-btn').disabled = previewPageIndex <= 0;
   document.getElementById('preview-next-btn').disabled = previewPageIndex >= totalPreviewPages - 1;
@@ -512,8 +512,8 @@ function setupZoomAndPan() {
 async function generateFullContactSheet() {
   if (contactPhotos.length === 0 || isContactGenerating) return;
 
-  const outputDir = document.getElementById('contact-output-input').value.trim() || 
-                    document.getElementById('contact-source-input').value.trim();
+  const outputDir = document.getElementById('contact-output-input').value.trim() ||
+    document.getElementById('contact-source-input').value.trim();
 
   if (!outputDir) {
     showToast("Please select an output folder.", "error");
@@ -542,7 +542,7 @@ async function generateFullContactSheet() {
           document.getElementById('contact-status-text').textContent = job.message;
         }
       }
-    } catch (e) {}
+    } catch (e) { }
   }, 75);
 
   try {
@@ -555,7 +555,7 @@ async function generateFullContactSheet() {
         photos: contactPhotos.map(p => p.path),
         output_dir: outputDir,
         format: "JPEG",
-        quality: 95,
+        quality: 100,
         job_id: jobId
       })
     });
