@@ -4,8 +4,9 @@ import time
 import socket
 import webbrowser
 import threading
-from server import ThreadedHTTPServer, AppRequestHandler
-from config import DEFAULT_HOST, DEFAULT_PORT
+import urllib.parse
+from app.server import ThreadedHTTPServer, AppRequestHandler
+from app.config import DEFAULT_HOST, DEFAULT_PORT
 
 
 def find_available_port(start_port=DEFAULT_PORT, max_attempts=50):
@@ -43,7 +44,7 @@ def main():
     # Launch browser after a brief pause to allow server binding
     def open_browser():
         time.sleep(0.6)
-        query = f"?path={initial_folder}" if initial_folder else ""
+        query = f"?path={urllib.parse.quote(initial_folder)}" if initial_folder else ""
         webbrowser.open(f"{url}{query}")
 
     threading.Thread(target=open_browser, daemon=True).start()

@@ -12,7 +12,7 @@ Analog film photographers organizing and proofing their own scanned film rolls l
 
 ## Product Purpose
 
-A single local web-based desktop utility combining batch archival roll renaming/cataloging with high-resolution contact sheet generation (up to 11500 × 9200 px master sheets). Success means rapidly turning raw lab or flatbed scan folders into consistently named archival directories and print-ready contact sheets with zero cloud dependency.
+A single local web-based desktop utility combining batch archival roll renaming/cataloging with high-resolution contact sheet generation (up to 11500 px wide master sheets with auto-fitted strip height). Success means rapidly turning raw lab or flatbed scan folders into consistently named archival directories and print-ready contact sheets with zero cloud dependency.
 
 ## Positioning
 
@@ -28,7 +28,7 @@ Combines two-pass atomic film roll renaming (`isopatrusute_YYYY-MM-DD_Film Stock
 
 - Preserve all existing functionalities across both tabs:
   - **Organizer:** source/output folder picking and drag-and-drop auto-locate, smart folder-name date/film-stock parsing, live dual-column rename preview, reverse order (`N → 1`), target folder name preview, in-place rename vs. safe copy modes, frame thumbnail preview, async progress tracking, automatic handoff to Contact Sheet.
-  - **Contact Sheet:** folder and individual file ingestion, queue reordering (`Up`/`Down`/`A-Z`/`Reverse`/`Remove`), metadata inputs (title, date, film stock, camera/lens, notes), canvas presets and custom dimensions, dark/light output sheet themes, numbering styles (`rebate`, `simple`, `none`), grid cols/rows, render options (rotate portraits, header, captions, frame borders), paginated live pan/zoom preview, full archival sheet generation.
+  - **Contact Sheet:** folder and individual file ingestion, queue reordering (`Up`/`Down`/`A-Z`/`Reverse`/`Remove`), metadata inputs (title, date, film stock, camera/lens, notes), canvas width presets and custom width (height auto-fits strip rows), dark/light output sheet themes, numbering styles (`rebate`, `simple`, `none`), rebate tint (`auto`, `amber`, `silver`), grid cols/rows, render options (rotate portraits off by default, header, numbers, frame borders), paginated live pan/zoom preview, full archival sheet generation (JPEG quality 90, `subsampling=0`).
 - Keep global `Clear` button resetting both tabs.
 - Offline-first: avoid external CDN dependencies (use system UI sans and monospace stacks).
 - Darkroom desk aesthetic: flat matte charcoal panes, 1px hairline dividers, muted film-rebate amber single accent, crisp 2px–3px corner radii, zero decorative glows or emoji icons.

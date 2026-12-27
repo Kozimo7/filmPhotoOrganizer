@@ -5,6 +5,185 @@
 let activeTab = 'organizer';
 let lastActiveFolderPath = '';
 
+const DEFAULT_EXTENSIONS = ['.jpg', '.jpeg', '.png', '.tif', '.tiff', '.bmp', '.gif', '.webp', '.dng'];
+const appConfig = {
+  extensions: DEFAULT_EXTENSIONS,
+  canvasPresets: {},
+  defaultWidth: 11500
+};
+
+function escapeHtml(str) {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function sanitizeFilename(name) {
+  return String(name || '').replace(/[<>:"/\\|?*]/g, '').trim();
+}
+
+function getFileExtension(filename) {
+  const dot = filename.lastIndexOf('.');
+  return dot >= 0 ? filename.slice(dot).toLowerCase() : '';
+}
+
+function formatRollPlan(files, dateStr, filmStock, reverseOrder = false) {
+  const now = new Date();
+  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  const cleanDate = (dateStr || '').trim() || today;
+  const cleanFilm = (filmStock || '').trim();
+  const filmDashed = cleanFilm ? cleanFilm.replace(/ /g, '-') : 'Film-Stock';
+  const ordered = reverseOrder ? [...files].reverse() : [...files];
+
+  const pairs = ordered.map((filename, i) => {
+    const idx = i + 1;
+    const num = String(idx).padStart(2, '0');
+    return {
+      original: filename,
+      new_name: `${cleanDate}_${filmDashed}_${num}${getFileExtension(filename)}`,
+      index: idx
+    };
+  });
+
+  const rawFolder = cleanFilm ? `isopatrusute_${cleanDate}_${cleanFilm}` : `isopatrusute_${cleanDate}`;
+  return {
+    pairs,
+    newFolderName: sanitizeFilename(rawFolder)
+  };
+}
+
+async function browseFolder(title) {
+  const res = await fetch('/api/browse/folder', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ title })
+  });
+  const data = await res.json();
+  return data.path || '';
+}
+
+async function browseFiles(title) {
+  const res = await fetch('/api/browse/files', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ title })
+  });
+  const data = await res.json();
+  return data.files || [];
+}
+
+async function runPolledJob({ prefix, onProgress, run }) {
+  const jobId = `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  let active = true;
+  const timer = setInterval(async () => {
+    if (!active) return;
+    try {
+      const res = await fetch(`/api/jobs/${jobId}`);
+      if (!res.ok) return;
+      const job = await res.json();
+      if (job && job.status === 'running' && onProgress) {
+        const pct = Math.max(0, Math.min(100, job.percent || 0));
+        onProgress(pct, job.message || '');
+      }
+    } catch (_) {}
+  }, 150);
+
+  try {
+    return await run(jobId);
+  } finally {
+    active = false;
+    clearInterval(timer);
+  }
+}
+
+function bindDropzone(dropzoneId, onResolved) {
+  const dropzone = document.getElementById(dropzoneId);
+  if (!dropzone) return;
+
+  ['dragenter', 'dragover'].forEach(name => {
+    dropzone.addEventListener(name, (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      dropzone.classList.add('dragover');
+    });
+  });
+
+  ['dragleave', 'drop'].forEach(name => {
+    dropzone.addEventListener(name, (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      dropzone.classList.remove('dragover');
+    });
+  });
+
+  dropzone.addEventListener('drop', async (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    dropzone.classList.remove('dragover');
+
+    try {
+      const result = await processDataTransferItems(e.dataTransfer);
+      if (result && result.folderPath) {
+        onResolved(result);
+      } else {
+        showToast("No supported photos found in dropped item.", "info");
+      }
+    } catch (err) {
+      showToast("Failed to process dropped files: " + err.message, "error");
+    }
+  });
+}
+
+async function loadAppConfig() {
+  try {
+    const res = await fetch('/api/config');
+    if (!res.ok) return;
+    const data = await res.json();
+    if (Array.isArray(data.extensions) && data.extensions.length > 0) {
+      appConfig.extensions = data.extensions.map(ext => ext.toLowerCase());
+    }
+    if (data.canvas_presets) {
+      appConfig.canvasPresets = data.canvas_presets;
+      const presetSelect = document.getElementById('contact-preset-select');
+      if (presetSelect) {
+        const current = presetSelect.value;
+        presetSelect.innerHTML = '';
+        Object.keys(data.canvas_presets).forEach(label => {
+          const opt = document.createElement('option');
+          opt.value = label;
+          opt.textContent = label === 'Custom Dimensions' ? 'Custom' : label.replace(' x ', ' × ').replace(' - Default', '');
+          presetSelect.appendChild(opt);
+        });
+        if (current && data.canvas_presets[current]) {
+          presetSelect.value = current;
+        }
+      }
+    }
+    if (data.themes) {
+      const themeSelect = document.getElementById('contact-theme-select');
+      if (themeSelect) {
+        const current = themeSelect.value;
+        themeSelect.innerHTML = '';
+        Object.entries(data.themes).forEach(([key, theme]) => {
+          const opt = document.createElement('option');
+          opt.value = key;
+          opt.textContent = theme.name || key;
+          themeSelect.appendChild(opt);
+        });
+        if (current && data.themes[current]) {
+          themeSelect.value = current;
+        }
+      }
+    }
+    if (data.default_width) {
+      appConfig.defaultWidth = data.default_width;
+    }
+  } catch (_) {}
+}
+
 // Toast Notification Manager
 function showToast(message, type = 'info', duration = 3500) {
   const container = document.getElementById('toast-container');
@@ -18,7 +197,10 @@ function showToast(message, type = 'info', duration = 3500) {
     info: '<span class="toast-tag">INFO</span>'
   };
 
-  toast.innerHTML = `${tagMap[type] || ''}<div>${message}</div>`;
+  toast.innerHTML = tagMap[type] || '';
+  const body = document.createElement('div');
+  body.textContent = String(message);
+  toast.appendChild(body);
   container.appendChild(toast);
 
   setTimeout(() => {
@@ -115,7 +297,7 @@ function clearLoadedPhotos() {
 // Confirmation Modal Manager
 let confirmedCallback = null;
 
-function showConfirmModal(title, bodyHtml, onConfirm) {
+function showConfirmModal(title, bodyHtml, onConfirm, confirmText = 'Proceed') {
   document.getElementById('modal-title').textContent = title;
   document.getElementById('modal-body').innerHTML = bodyHtml;
   confirmedCallback = onConfirm;
@@ -123,7 +305,7 @@ function showConfirmModal(title, bodyHtml, onConfirm) {
   modal.style.display = 'flex';
   const confirmBtn = document.getElementById('modal-confirm-btn');
   if (confirmBtn) {
-    confirmBtn.textContent = 'Proceed';
+    confirmBtn.textContent = confirmText;
     confirmBtn.focus();
   }
 }
@@ -328,10 +510,9 @@ async function processDataTransferItems(dataTransfer) {
 }
 
 async function traverseFileEntry(entry, currentPath, result) {
-  const validExtensions = ['.jpg', '.jpeg', '.png', '.tif', '.tiff', '.bmp', '.gif', '.webp', '.dng'];
   if (entry.isFile) {
     const file = await new Promise((resolve) => entry.file(resolve));
-    if (validExtensions.some(ext => file.name.toLowerCase().endsWith(ext))) {
+    if (appConfig.extensions.some(ext => file.name.toLowerCase().endsWith(ext))) {
       result.push({ file, path: currentPath ? `${currentPath}/${file.name}` : file.name });
     }
   } else if (entry.isDirectory) {
@@ -394,6 +575,7 @@ function readFileAsBase64String(file) {
 document.addEventListener('DOMContentLoaded', () => {
   document.documentElement.setAttribute('data-theme', 'dark');
   setupGlobalKeyboardShortcuts();
+  loadAppConfig();
 
   // Check URL query parameters for auto-load
   const urlParams = new URLSearchParams(window.location.search);

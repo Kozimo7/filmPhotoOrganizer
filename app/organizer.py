@@ -1,8 +1,68 @@
 import os
 import shutil
 import datetime
-from config import IMAGE_EXTENSIONS
-from utils import parse_folder_metadata, sanitize_filename
+from PIL import Image, ImageOps
+from app.config import IMAGE_EXTENSIONS
+from app.utils import parse_folder_metadata, sanitize_filename
+
+
+def list_image_files(folder_path: str) -> list:
+    """Return sorted image filenames directly inside folder_path."""
+    entries = sorted(os.listdir(folder_path))
+    return [
+        entry for entry in entries
+        if os.path.isfile(os.path.join(folder_path, entry))
+        and entry.lower().endswith(IMAGE_EXTENSIONS)
+    ]
+
+
+def inspect_photos(image_paths: list) -> list:
+    """Read image dimensions and EXIF-transposed orientation for each path."""
+    details = []
+    for p in image_paths:
+        w, h, orient = 0, 0, "Land"
+        try:
+            with Image.open(p) as img:
+                transposed = ImageOps.exif_transpose(img)
+                w, h = transposed.size
+                orient = "Port" if h > w else "Land"
+        except Exception:
+            pass
+        details.append({
+            "path": p,
+            "filename": os.path.basename(p),
+            "width": w,
+            "height": h,
+            "orientation": orient
+        })
+    return details
+
+
+def scan_roll(folder_path: str = "", custom_files: list = None) -> dict:
+    """
+    Scan either a folder or explicit file list and return parsed roll metadata,
+    EXIF-accurate photo details, and full paths.
+    """
+    found_images = []
+    roll_title = "ANALOG ROLL"
+    date_str = ""
+    film_stock = ""
+
+    if folder_path and os.path.exists(folder_path):
+        roll_title, date_str, film_stock = parse_folder_metadata(folder_path)
+        found_images = [os.path.join(folder_path, name) for name in list_image_files(folder_path)]
+    elif custom_files:
+        found_images = [f for f in custom_files if os.path.exists(f) and f.lower().endswith(IMAGE_EXTENSIONS)]
+        if found_images:
+            roll_title, date_str, film_stock = parse_folder_metadata(os.path.dirname(found_images[0]))
+
+    return {
+        "photos": inspect_photos(found_images),
+        "count": len(found_images),
+        "roll_title": roll_title,
+        "date_str": date_str,
+        "film_stock": film_stock
+    }
 
 
 class PhotoOrganizer:
@@ -22,13 +82,8 @@ class PhotoOrganizer:
         if not date_str:
             date_str = datetime.date.today().strftime("%Y-%m-%d")
 
-        matched_files = []
         try:
-            entries = sorted(os.listdir(folder_path))
-            for entry in entries:
-                full_path = os.path.join(folder_path, entry)
-                if os.path.isfile(full_path) and entry.lower().endswith(IMAGE_EXTENSIONS):
-                    matched_files.append(entry)
+            matched_files = list_image_files(folder_path)
         except Exception as e:
             raise RuntimeError(f"Error reading folder: {e}")
 
@@ -87,19 +142,26 @@ class PhotoOrganizer:
                 staging_map.append((old_name, None, new_name))
 
         # Pass 1: Rename to temporary names to prevent clobbering
-        for i, (old_name, temp_name, new_name) in enumerate(staging_map):
-            if temp_name:
-                try:
-                    src = os.path.join(source_path, old_name)
-                    tmp = os.path.join(source_path, temp_name)
-                    if os.path.exists(src):
-                        os.rename(src, tmp)
-                except Exception as e:
+        staged_items = []
+        for old_name, temp_name, new_name in staging_map:
+            if not temp_name:
+                staged_items.append((old_name, None, new_name))
+                continue
+            try:
+                src = os.path.join(source_path, old_name)
+                tmp = os.path.join(source_path, temp_name)
+                if os.path.exists(src):
+                    os.rename(src, tmp)
+                    staged_items.append((old_name, temp_name, new_name))
+                else:
                     error_count += 1
-                    errors.append(f"Staging error on {old_name}: {str(e)}")
+                    errors.append(f"File not found during staging: {src}")
+            except Exception as e:
+                error_count += 1
+                errors.append(f"Staging error on {old_name}: {str(e)}")
 
-        # Pass 2: Rename from temporary (or original) to final target name
-        for i, (old_name, temp_name, new_name) in enumerate(staging_map):
+        # Pass 2: Rename only items that were staged (or unchanged)
+        for i, (old_name, temp_name, new_name) in enumerate(staged_items):
             try:
                 curr_src = os.path.join(source_path, temp_name if temp_name else old_name)
                 final_dst = os.path.join(source_path, new_name)
@@ -173,7 +235,6 @@ class PhotoOrganizer:
         return {
             "success_count": success_count,
             "error_count": error_count,
-            "folder_created": True,
             "final_folder_path": target_folder,
             "errors": errors
         }

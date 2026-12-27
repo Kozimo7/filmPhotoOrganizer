@@ -8,21 +8,15 @@ let organizerSourcePath = '';
 let organizerSelectedFile = '';
 let organizerOperationMode = 'inplace';
 let isOrganizerProcessing = false;
-let organizerDebounceTimer = null;
 
 // Browse Source
 async function browseOrganizerSource() {
   try {
-    const res = await fetch('/api/browse/folder', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ title: "Select Source Folder with Film Scans" })
-    });
-    const data = await res.json();
-    if (data.path) {
-      document.getElementById('organizer-source-input').value = data.path;
-      lastActiveFolderPath = data.path;
-      loadOrganizerFolder(data.path);
+    const chosen = await browseFolder("Select Source Folder with Film Scans");
+    if (chosen) {
+      document.getElementById('organizer-source-input').value = chosen;
+      lastActiveFolderPath = chosen;
+      loadOrganizerFolder(chosen);
     }
   } catch (err) {
     showToast("Error opening folder picker.", "error");
@@ -32,14 +26,9 @@ async function browseOrganizerSource() {
 // Browse Output
 async function browseOrganizerOutput() {
   try {
-    const res = await fetch('/api/browse/folder', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ title: "Select Destination Directory for Safe Copy" })
-    });
-    const data = await res.json();
-    if (data.path) {
-      document.getElementById('organizer-output-input').value = data.path;
+    const chosen = await browseFolder("Select Destination Directory for Safe Copy");
+    if (chosen) {
+      document.getElementById('organizer-output-input').value = chosen;
     }
   } catch (err) {
     showToast("Error opening folder picker.", "error");
@@ -84,54 +73,36 @@ async function loadOrganizerFolder(folderPath) {
   }
 }
 
-// Reactively Recalculate New Names
+// Reactively Recalculate New Names (instant, local, matches Python rules)
 function onOrganizerMetaChanged() {
-  if (organizerDebounceTimer) clearTimeout(organizerDebounceTimer);
-  organizerDebounceTimer = setTimeout(recomputeOrganizerNames, 50);
-}
-
-async function recomputeOrganizerNames() {
   const dateStr = document.getElementById('organizer-date-input').value.trim();
   const filmStock = document.getElementById('organizer-film-input').value.trim();
   const reverseOrder = document.getElementById('organizer-reverse-chk').checked;
 
   updateFolderPreviewText();
 
-  if (organizerMatchedFiles.length === 0) return;
-
-  try {
-    const res = await fetch('/api/organizer/preview-names', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        files: organizerMatchedFiles,
-        date_str: dateStr,
-        film_stock: filmStock,
-        reverse_order: reverseOrder
-      })
-    });
-    const data = await res.json();
-
-    organizerFilePairs = data.pairs || [];
-    renderOrganizerTable();
+  if (organizerMatchedFiles.length === 0) {
     updateOrganizerUI();
+    return;
+  }
 
-    // Update selected info if active
-    if (organizerSelectedFile) {
-      const pair = organizerFilePairs.find(p => p.original === organizerSelectedFile);
-      if (pair) {
-        document.getElementById('info-new-name').textContent = pair.new_name;
-      }
+  const plan = formatRollPlan(organizerMatchedFiles, dateStr, filmStock, reverseOrder);
+  organizerFilePairs = plan.pairs;
+  renderOrganizerTable();
+  updateOrganizerUI();
+
+  if (organizerSelectedFile) {
+    const pair = organizerFilePairs.find(p => p.original === organizerSelectedFile);
+    if (pair) {
+      document.getElementById('info-new-name').textContent = pair.new_name;
     }
-  } catch (err) {
-    console.error("Error updating preview names:", err);
   }
 }
 
 function updateFolderPreviewText() {
   const date = document.getElementById('organizer-date-input').value.trim() || 'YYYY-MM-DD';
-  const film = document.getElementById('organizer-film-input').value.trim() || 'Film-Stock';
-  const preview = `isopatrusute_${date}_${film}`;
+  const film = document.getElementById('organizer-film-input').value.trim();
+  const preview = sanitizeFilename(film ? `isopatrusute_${date}_${film}` : `isopatrusute_${date}`);
   const el = document.getElementById('folder-preview-inplace');
   if (el) el.textContent = preview;
 }
@@ -289,89 +260,88 @@ async function executeOrganizerBatch() {
   const reverseOrder = document.getElementById('organizer-reverse-chk').checked;
   const outputParent = document.getElementById('organizer-output-input').value.trim();
 
-  const jobId = 'org_' + Date.now() + '_' + Math.random().toString(36).substr(2, 6);
-  let isPolling = true;
-
-  const pollInterval = setInterval(async () => {
-    if (!isPolling) return;
-    try {
-      const res = await fetch(`/api/jobs/${jobId}`);
-      if (!res.ok) return;
-      const job = await res.json();
-      if (job && job.status === 'running') {
-        const pct = Math.max(0, Math.min(100, job.percent || 0));
-        document.getElementById('organizer-progress-bar').style.width = `${pct}%`;
-        if (job.message) {
-          document.getElementById('organizer-status-text').textContent = job.message;
-        }
-      }
-    } catch (e) {}
-  }, 75);
-
   try {
-    const res = await fetch('/api/organizer/process', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        mode: organizerOperationMode,
-        source_path: organizerSourcePath,
-        output_parent: outputParent,
-        date_str: dateStr,
-        film_stock: filmStock,
-        reverse_order: reverseOrder,
-        files: organizerMatchedFiles,
-        job_id: jobId
-      })
+    const data = await runPolledJob({
+      prefix: 'org',
+      onProgress: (pct, msg) => {
+        document.getElementById('organizer-progress-bar').style.width = `${pct}%`;
+        if (msg) document.getElementById('organizer-status-text').textContent = msg;
+      },
+      run: async (jobId) => {
+        const res = await fetch('/api/organizer/process', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            mode: organizerOperationMode,
+            source_path: organizerSourcePath,
+            output_parent: outputParent,
+            date_str: dateStr,
+            film_stock: filmStock,
+            reverse_order: reverseOrder,
+            files: organizerMatchedFiles,
+            job_id: jobId
+          })
+        });
+        return await res.json();
+      }
     });
-    const data = await res.json();
 
-    isPolling = false;
-    clearInterval(pollInterval);
     document.getElementById('organizer-progress-bar').style.width = '100%';
 
     if (data && !data.error) {
       const actionName = organizerOperationMode === 'inplace' ? 'Renamed' : 'Copied';
-      showToast(`Successfully ${actionName.toLowerCase()} ${data.success_count} photos! Automatically loaded into Contact Sheet.`, "success", 5000);
+      const errCount = data.error_count || 0;
+      const errList = Array.isArray(data.errors) ? data.errors : [];
+      const hasFolderWarning = organizerOperationMode === 'inplace' && data.folder_renamed === false && errList.length > 0;
+      const hasWarnings = errCount > 0 || hasFolderWarning;
+
+      if (hasWarnings) {
+        showToast(`${actionName} ${data.success_count} photo(s) with ${errList.length || errCount} issue(s).`, "error", 6000);
+      } else {
+        showToast(`Successfully ${actionName.toLowerCase()} ${data.success_count} photos! Automatically loaded into Contact Sheet.`, "success", 5000);
+      }
 
       const newPath = data.final_folder_path || organizerSourcePath;
       lastActiveFolderPath = newPath;
 
-      // Automatically load organized folder into Contact Sheet Generator
       if (window.loadContactFolder) {
         window.loadContactFolder(newPath);
       }
 
-      // Clear Photo Organizer state after renaming
       resetOrganizerState();
 
+      const errorSummaryHtml = errList.length > 0
+        ? `<div class="modal-path-box" style="margin-top: 10px; color: var(--danger, #ef4444);">
+             <strong>${errList.length} warning(s):</strong><br>
+             ${errList.slice(0, 5).map(e => escapeHtml(e)).join('<br>')}
+           </div>`
+        : '';
+
       showConfirmModal(
-        "Operation Completed",
-        `<p style="margin-bottom: 8px;">Successfully ${actionName.toLowerCase()} <strong>${data.success_count}</strong> photo(s) into:</p>
+        hasWarnings ? "Completed With Warnings" : "Operation Completed",
+        `<p style="margin-bottom: 8px;">${actionName} <strong>${data.success_count}</strong> photo(s) into:</p>
          <div class="modal-path-box">
            <code>${escapeHtml(newPath)}</code>
          </div>
+         ${errorSummaryHtml}
          <p style="margin-top: 10px; font-size: 12px;">
            <strong>Loaded into Contact Sheet.</strong>
          </p>`,
         () => {
           switchMainTab('contact');
-        }
+        },
+        "Go to Contact Sheet"
       );
-      document.getElementById('modal-confirm-btn').textContent = "Go to Contact Sheet";
     } else {
       const err = data?.error || "Processing failed";
       showToast(`Error: ${err}`, "error");
       document.getElementById('organizer-status-text').textContent = `Failed: ${err}`;
     }
   } catch (err) {
-    isPolling = false;
-    clearInterval(pollInterval);
     showToast("Processing failed: " + (err.message || err), "error");
   } finally {
-    isPolling = false;
-    clearInterval(pollInterval);
     isOrganizerProcessing = false;
-    document.getElementById('process-organizer-btn').disabled = false;
+    updateOrganizerUI();
     setTimeout(() => {
       document.getElementById('organizer-progress-container').style.display = 'none';
       document.getElementById('organizer-progress-bar').style.width = '0%';
@@ -413,47 +383,11 @@ function resetOrganizerState() {
 window.resetOrganizerState = resetOrganizerState;
 
 // Drag & Drop Setup
-function setupOrganizerDropzone() {
-  const dropzone = document.getElementById('organizer-dropzone');
-  if (!dropzone) return;
-
-  ['dragenter', 'dragover'].forEach(name => {
-    dropzone.addEventListener(name, (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      dropzone.classList.add('dragover');
-    });
-  });
-
-  ['dragleave', 'drop'].forEach(name => {
-    dropzone.addEventListener(name, (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      dropzone.classList.remove('dragover');
-    });
-  });
-
-  dropzone.addEventListener('drop', async (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    dropzone.classList.remove('dragover');
-
-    try {
-      const result = await processDataTransferItems(e.dataTransfer);
-      if (result && result.folderPath) {
-        document.getElementById('organizer-source-input').value = result.folderPath;
-        lastActiveFolderPath = result.folderPath;
-        loadOrganizerFolder(result.folderPath);
-        showToast(`Loaded ${result.count ? result.count + ' ' : ''}photos into Organizer!`, 'success');
-      } else {
-        showToast("No supported photos found in dropped item.", "info");
-      }
-    } catch (err) {
-      showToast("Failed to process dropped files: " + err.message, "error");
-    }
-  });
-}
-
 document.addEventListener('DOMContentLoaded', () => {
-  setupOrganizerDropzone();
+  bindDropzone('organizer-dropzone', (result) => {
+    document.getElementById('organizer-source-input').value = result.folderPath;
+    lastActiveFolderPath = result.folderPath;
+    loadOrganizerFolder(result.folderPath);
+    showToast(`Loaded ${result.count ? result.count + ' ' : ''}photos into Organizer!`, 'success');
+  });
 });

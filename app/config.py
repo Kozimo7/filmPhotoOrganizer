@@ -1,12 +1,9 @@
-import os
-
 # Contact Sheet Dimensions & Layout Defaults
 DEFAULT_CANVAS_WIDTH = 11500
-DEFAULT_CANVAS_HEIGHT = 9200
 DEFAULT_COLUMNS = 6
 DEFAULT_ROWS_PER_SHEET = 6
 DEFAULT_FRAME_ASPECT = 1.5  # Standard 3:2 35mm film frame
-DEFAULT_ROTATE_PORTRAIT = True
+DEFAULT_ROTATE_PORTRAIT = False
 DEFAULT_REBATE_TINT = "auto"  # "auto" | "amber" | "silver"
 
 IMAGE_EXTENSIONS = ('.jpg', '.jpeg', '.png', '.tif', '.tiff', '.bmp', '.gif', '.webp', '.dng')

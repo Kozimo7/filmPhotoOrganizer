@@ -1,13 +1,16 @@
 import os
+import sys
 import shutil
 import tempfile
 import unittest
 from PIL import Image
 
-from config import DEFAULT_CANVAS_WIDTH, DEFAULT_CANVAS_HEIGHT, THEMES
-from utils import parse_folder_metadata, determine_auto_grid, get_system_font, load_preview_thumbnail, resolve_rebate_color
-from generator import ContactSheetGenerator
-from organizer import PhotoOrganizer
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from app.config import THEMES
+from app.utils import parse_folder_metadata, determine_auto_grid, get_system_font, resolve_rebate_color
+from app.generator import ContactSheetGenerator, ThumbnailCache, paginate_photos
+from app.organizer import PhotoOrganizer, inspect_photos
 
 
 class TestFilmPhotoOrganizer(unittest.TestCase):
@@ -36,14 +39,54 @@ class TestFilmPhotoOrganizer(unittest.TestCase):
         self.assertIn("Kodak Gold 200", film2)
 
     def test_auto_grid(self):
-        cols36, rows36 = determine_auto_grid(36, 11500, 9200)
-        self.assertEqual((cols36, rows36), (6, 6))
+        self.assertEqual(determine_auto_grid(36), (6, 6))
+        self.assertEqual(determine_auto_grid(37), (6, 7))
+        self.assertEqual(determine_auto_grid(40), (6, 7))
 
-        cols37, rows37 = determine_auto_grid(37, 11500, 9200)
-        self.assertEqual((cols37, rows37), (6, 7))
+    def test_paginate_photos(self):
+        empty = paginate_photos([], 6, 6, 3)
+        self.assertEqual((empty["total_pages"], empty["page_index"], empty["page_photos"]), (1, 0, []))
 
-        cols40, rows40 = determine_auto_grid(40, 11500, 9200)
-        self.assertEqual((cols40, rows40), (6, 7))
+        items = list(range(36))
+        exact = paginate_photos(items, 6, 6, 0)
+        self.assertEqual((exact["total_pages"], len(exact["page_photos"])), (1, 36))
+
+        over = paginate_photos(list(range(37)), 6, 6, 99)
+        self.assertEqual((over["total_pages"], over["page_index"], over["page_photos"]), (2, 1, [36]))
+
+    def test_inspect_photos_exif_orientation(self):
+        exif_path = os.path.join(self.test_dir, "exif_portrait.jpg")
+        img = Image.new("RGB", (400, 200), color=(10, 20, 30))
+        exif = img.getexif()
+        exif[274] = 6  # Rotate 90 CW -> portrait
+        img.save(exif_path, format="JPEG", exif=exif)
+
+        details = inspect_photos([exif_path])
+        self.assertEqual(details[0]["orientation"], "Port")
+        self.assertEqual((details[0]["width"], details[0]["height"]), (200, 400))
+
+    def test_thumbnail_cache_lru_and_mtime(self):
+        cache = ThumbnailCache(max_items=2)
+        p1, p2, p3 = self.test_images[0], self.test_images[1], self.test_images[2]
+        cache.put(p1, Image.new("RGB", (10, 10)))
+        cache.put(p2, Image.new("RGB", (20, 20)))
+        self.assertIsNotNone(cache.get(p1))  # touch p1 so p2 is LRU
+        cache.put(p3, Image.new("RGB", (30, 30)))
+        self.assertIsNone(cache.get(p2))
+        self.assertIsNotNone(cache.get(p1))
+
+        # Replacing file with a newer mtime invalidates cached entry
+        os.utime(p1, (os.stat(p1).st_atime + 5, os.stat(p1).st_mtime + 5))
+        self.assertIsNone(cache.get(p1))
+
+    def test_organizer_staging_failure_no_double_error(self):
+        pairs = [
+            {"original": "missing_file.jpg", "new_name": "out_01.jpg", "index": 1},
+            {"original": os.path.basename(self.test_images[0]), "new_name": "out_02.jpg", "index": 2},
+        ]
+        res = PhotoOrganizer.run_in_place_rename(self.test_dir, "", pairs)
+        self.assertEqual(res["success_count"], 1)
+        self.assertEqual(res["error_count"], 1)
 
     def test_rebate_tint_detection(self):
         theme = THEMES["dark"]

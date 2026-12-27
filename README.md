@@ -1,65 +1,94 @@
-# Film Photo Organizer & Archival Contact Sheet Generator
+# Film Organizer & Archival Contact Sheet Generator
 
-A unified, modern web-based desktop application for analog film photographers and digital archivists. It combines **standardized batch roll organizing & renaming** and **ultra-high-resolution archival contact sheet generation** into a streamlined interface powered by a lightweight Python backend and a vanilla HTML/CSS/JavaScript frontend.
+An offline local desktop web utility for analog film photographers and digital archivists. It combines **standardized batch roll organizing & renaming** with **35mm film-strip archival contact sheet generation** using a lightweight Python standard-library server, Pillow, and vanilla HTML/CSS/JavaScript.
+
+---
+
+## Quick Start
+
+```bash
+pip install -r requirements.txt
+python main.py
+```
+
+Pass an optional folder path to auto-load it on startup:
+
+```bash
+python main.py /path/to/film-roll
+```
+
+The server binds locally to `http://127.0.0.1:8080` (falling back to the next open port if busy) and opens your default browser. Press `Ctrl+C` in the terminal to stop.
+
+### Running Tests
+
+```bash
+python -m unittest tests/test_app.py -v
+python tests/test_server.py
+```
 
 ---
 
 ## Features Overview
 
-### 1. Photo Organizer (Tab 1)
+### 1. Organizer (Tab 1)
 - **Standardized Archival Naming**:
-  - Automatically renames photo scans into structured archival filenames: `YYYY-MM-DD_Film-Stock_01.ext` (with 2-digit zero-padded index: `01`, `02`, ..., `36`).
-  - Standardizes the parent directory name into a unified catalog format: `isopatrusute_YYYY-MM-DD_Film Stock`.
+  - Renames photo scans into structured archival filenames: `YYYY-MM-DD_Film-Stock_01.ext` (zero-padded 2-digit index).
+  - Standardizes the parent directory name to `isopatrusute_YYYY-MM-DD_Film Stock` (or `isopatrusute_YYYY-MM-DD` when film stock is blank), stripping invalid filesystem characters.
 - **Smart Folder Parsing & Auto-Detection**:
-  - Automatically extracts roll date (`YYYY-MM-DD`) and film stock from folder names (supports formats like `isopatrusute_YYYY-MM-DD_Film-Stock`, `order-XXXXX_YYYY-MM-DD_Film-Stock`, etc.).
-- **Real-Time Dual-Column Preview Table**:
-  - Side-by-side comparison: **Original Filename** ➔ **New Standardized Archival Name**.
-  - Instant reactive name previews (<10ms) whenever Date or Film Stock inputs change.
-- **Reverse Renaming Order Toggle**:
-  - One-click `N ➔ 1` reverse sequence option to correct rolls scanned backwards by flatbed scanners or labs.
+  - Extracts roll date (`YYYY-MM-DD`) and film stock from folder names (supports `isopatrusute_YYYY-MM-DD_Film-Stock`, `order-XXXXX_YYYY-MM-DD_Film-Stock`, and `YYYY-MM-DD_Film-Stock`).
+- **Instant Local Preview Table**:
+  - Side-by-side comparison: **Original** -> **New Name**, computed instantly in the browser (`formatRollPlan`) with zero network round-trips as Date, Film Stock, or Reverse Order change.
+- **Reverse Order Toggle (`N → 1`)**:
+  - Reverses frame numbering for rolls scanned backwards.
 - **Selected Frame Thumbnail Preview**:
-  - Click any row in the renaming table to preview high-resolution frame details and target naming.
+  - Click any row (or use `↑` / `↓`) to inspect the frame thumbnail and target filename.
 - **Dual Operation Modes**:
-  - **Rename In-Place (Folder & Files)**: Two-pass atomic rename preventing collisions while updating both filenames and directory.
-  - **Safe Copy to New Folder**: Duplicates and standardizes scans into a target directory, keeping original scans untouched.
+  - **In-Place**: Two-pass atomic rename preventing collisions, updating both filenames and the parent folder. Reports partial staging/rename warnings clearly if any file fails.
+  - **Safe Copy**: Duplicates and standardizes scans into a target directory while leaving originals untouched.
 - **Automatic Workflow Handoff**:
-  - Once organized, the roll is automatically loaded into the **Contact Sheet Generator** for immediate proofing.
+  - Once organized, the roll loads automatically into the **Contact Sheet** tab.
 
 ---
 
-### 2. Archival Contact Sheet Generator (Tab 2)
-- **Master Canvas Dimensions**:
-  - Default **11,500 × 9,200 px** archival master resolution (~105 MP print-ready with Lanczos resampling).
-  - Built-in presets: `8000 × 6400 (Large Print)`, `5750 × 4600 (Medium Print)`, `4000 × 3200 (Web Preview)`, and `Custom Dimensions`.
+### 2. Contact Sheet (Tab 2)
+- **Master Canvas Width**:
+  - Default **11,500 px** archival master width. Height auto-fits the exact number of 35mm strip rows with zero dead vertical voids.
+  - Built-in presets loaded from `/api/config`: `11500 px`, `8000 px`, `5750 px`, `4000 px`, and `Custom` width.
+  - Exports master JPEGs at quality **90** with `subsampling=0` (4:4:4) to keep colored rebate text sharp at compact file sizes.
+- **35mm Film Strip Rendering**:
+  - Tight horizontal strips with 8-per-frame sprocket perforations, subtle DX barcode ticks, repeated film stock labels, and trimmed trailing strips.
+  - **Rebate Tint**: `Auto` (warm amber for color stocks, crisp silver for detected B&W stocks), `Amber (Color)`, or `Silver (B&W)`.
+  - **Numbering Styles**: `Rebate (▶ 01A)`, `Simple (#01)`, and `None`.
+  - **Visual Themes**: **Classic Darkroom Black** and **Clean Modern White**.
+  - Optional 90° rotation for portrait frames (off by default), header masthead, frame numbers, and frame borders.
 - **Smart Auto-Grid Engine**:
-  - $\le 36$ photos: Classic 6 columns × 6 rows (standard 36-exposure roll).
-  - $\ge 37$ photos: Automatically configures 8 columns × 5 rows or 5 columns × 8 rows to maximize frame area across multi-sheet sets.
+  - `<= 36` photos: Classic 6 columns × 6 rows.
+  - `>= 37` photos: Keeps 6 columns and adds the exact number of strip rows needed below on one sheet.
 - **Interactive Live Preview Viewport**:
-  - Smooth **mouse-wheel zoom** centered around the cursor position.
-  - **Click & drag panning** across high-resolution previews.
-  - **Double-click** instant zoom-to-fit reset.
-  - Multi-sheet pagination (`◀ Prev` / `Next ▶`).
-- **Vector Rebate Frame Numbering**:
-  - Crisp vector arrow markers (`▶ 01A`, `▶ 02A`) rendered natively.
-  - Numbering styles: `Rebate Arrow (▶ 01A)`, `Simple (#01)`, and `None`.
-- **Authentic Film Strip Aesthetics**:
-  - Optional 90° rotation for vertical frames simulating horizontal 35mm film strips.
-  - Customizable header banner, date, camera/lens metadata, and lab notes.
-  - Visual themes: **Classic Darkroom Black** and **Clean Modern White**.
-- **Photo Queue Management**:
-  - Reorder photos (`▲ Move Up` / `▼ Move Down`), Sort Alphabetically (`A-Z`), Reverse Order (`⇄ Reverse`), or Remove individual items.
+  - Cursor-centered mouse-wheel zoom, click-and-drag panning, double-click zoom-to-fit reset, and multi-sheet pagination (`Prev` / `Next`).
+  - Stale out-of-order preview responses are ignored automatically.
+- **Queue Management**:
+  - EXIF-accurate orientation badges (`Port` / `Land`), reorder (`Move Up` / `Move Down`), sort (`A–Z`), reverse (`Rev`), and remove individual or multi-selected rows.
 
 ---
 
-### 3. Core Architecture & Usability
-- **Native Folder Auto-Locate Engine**:
-  - When dragging and dropping a folder from the file system, the backend automatically locates and matches the local directory path on disk (searching `Downloads`, `Pictures`, `Desktop`, `Documents`, and local drives), eliminating staging overhead and operating directly in place.
-- **Global Dual-Tab Clear Button**:
-  - The header **Clear** button resets loaded queues, batch tables, metadata inputs, and live preview canvases across both application tabs simultaneously.
-- **Asynchronous Background Processing & Verbose Progress**:
-  - Long batch operations run in background worker threads with real-time status polling (`1/36`, `2/36` progress tracking).
-- **Responsive Dark Mode Design**:
-  - Fluid UI with adaptable flex/grid layouts fitting both small laptop viewports and ultra-wide desktop monitors.
+## Core Architecture & Keyboard Shortcuts
+
+- **Single Config Contract (`app/config.py` -> `/api/config`)**: Presets, themes, defaults, and supported image extensions are defined once in `app/config.py`, powering both the Tkinter file picker and the frontend dropdowns/dropzone.
+- **Local-Only HTTP Security**: Runs strictly on `127.0.0.1` with no wildcard CORS headers, sanitized folder auto-location, escaped macOS dialog titles, and URL-encoded CLI `?path=` startup queries.
+- **Native Folder Auto-Locate Engine**: Drag-and-drop attempts to locate the original local folder (`Downloads`, `Pictures`, `Desktop`, `Documents`, home, working directory, temp, and Windows drives) to work directly in place. Only when auto-locate cannot match the folder does it fall back to staging dropped files in `<OS temp>/fpo_staging`.
+- **Global Clear Button**: Resets queues, tables, metadata fields, and preview canvases across both tabs.
+- **Progress Tracking & Caching**: Threaded HTTP handler tracks batch progress via `/api/jobs/<id>` (with automatic pruning of finished jobs) and caches preview thumbnails in a thread-safe bounded LRU `ThumbnailCache` keyed by `path` with `mtime_ns` validation.
+- **Offline-First Darkroom UI**: Flat matte charcoal panes with system UI sans and monospace stacks — zero external CDN dependencies.
+
+| Shortcut | Action |
+| :--- | :--- |
+| `Ctrl+1` / `Cmd+1` | Switch to **Organizer** tab |
+| `Ctrl+2` / `Cmd+2` | Switch to **Contact Sheet** tab |
+| `Ctrl+Enter` / `Cmd+Enter` | Run primary action (Rename/Copy or Generate Sheet) |
+| `↑` / `↓` | Step through rows in **Organizer** preview |
+| `+` / `-` / `0` | Zoom in, zoom out, or fit **Contact Sheet** preview |
+| `Esc` | Close confirmation modal |
 
 ---
 
@@ -67,22 +96,26 @@ A unified, modern web-based desktop application for analog film photographers an
 
 ```
 filmPhotoOrganizer/
-├── main.py              # Application entry point: server binding & browser launcher
-├── server.py            # RESTful API router, job state tracker & static file server
-├── config.py            # Presets, color themes, supported extensions, grid settings
-├── utils.py             # Metadata parsing, cross-platform font loading, thumbnails
-├── generator.py         # Archival contact sheet rendering & compositing engine
-├── organizer.py         # Batch renaming, safe copy & directory cataloging engine
-├── requirements.txt     # Python package dependencies (Pillow)
-├── test_server.py       # Integration test suite for all REST API endpoints
-├── test_app.py          # Unit test suite for organizer and generator core logic
+├── main.py              # Entry point: port selection, server startup & browser launcher
+├── requirements.txt     # Python dependency (Pillow>=10.0.0)
+├── PRODUCT.md           # Product context and darkroom UI principles
 ├── README.md            # Project documentation
+├── app/
+│   ├── __init__.py
+│   ├── config.py        # Single source for presets, themes, extensions & defaults
+│   ├── server.py        # Thin HTTP router, OS dialogs, auto-locate & job tracker
+│   ├── utils.py         # Metadata parsing, font loading, thumbnails, rebate color & OS reveal
+│   ├── organizer.py     # Folder scanning (EXIF-aware), archival naming, rename & safe copy
+│   └── generator.py     # 35mm film-strip renderer, pagination, sheet writer & ThumbnailCache
+├── tests/
+│   ├── test_app.py      # Unit tests (organizer, EXIF, cache, pagination, generator)
+│   └── test_server.py   # Integration tests for all HTTP endpoints
 └── static/
-    ├── index.html       # Single-page interface (Photo Organizer & Contact Sheet tabs)
+    ├── index.html       # Single-page interface (Organizer & Contact Sheet tabs)
     ├── css/
-    │   └── style.css    # Clean darkroom design system, fluid responsive layouts
+    │   └── style.css    # Darkroom desk styling and responsive layout
     └── js/
-        ├── app.js       # Global state coordinator, drag & drop, tab switching
-        ├── contact.js   # Contact sheet interactive queue, pan/zoom, generation
-        └── organizer.js # Organizer batch renaming table and thumbnail preview
+        ├── app.js       # Shared UI/API helpers, config hydration, roll planner & drag-drop
+        ├── organizer.js # Organizer rename table and frame preview
+        └── contact.js   # Contact sheet queue, pan/zoom viewport & sheet generation
 ```

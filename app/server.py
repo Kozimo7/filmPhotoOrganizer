@@ -1,6 +1,5 @@
 import os
 import io
-import sys
 import json
 import base64
 import urllib.parse
@@ -11,9 +10,8 @@ import tempfile
 from http.server import HTTPServer, SimpleHTTPRequestHandler
 from socketserver import ThreadingMixIn
 
-from config import (
+from app.config import (
     DEFAULT_CANVAS_WIDTH,
-    DEFAULT_CANVAS_HEIGHT,
     DEFAULT_COLUMNS,
     DEFAULT_ROWS_PER_SHEET,
     IMAGE_EXTENSIONS,
@@ -22,19 +20,28 @@ from config import (
     DEFAULT_HOST,
     DEFAULT_PORT
 )
-from utils import (
-    parse_folder_metadata,
+from app.utils import (
     determine_auto_grid,
-    calculate_grid_layout,
     load_preview_thumbnail,
     reveal_in_file_manager,
     sanitize_filename
 )
-from generator import ContactSheetGenerator
-from organizer import PhotoOrganizer
+from app.generator import ContactSheetGenerator, ThumbnailCache, paginate_photos
+from app.organizer import PhotoOrganizer, scan_roll
 
-# In-memory thumbnail cache for fast live contact sheet preview
-THUMBNAIL_CACHE = {}
+THUMBNAIL_CACHE = ThumbnailCache(max_items=256)
+_MAX_TRACKED_JOBS = 50
+
+
+def _escape_applescript(text: str) -> str:
+    return text.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def _safe_int(value, default: int, minimum: int = 1) -> int:
+    try:
+        return max(minimum, int(value))
+    except (TypeError, ValueError):
+        return default
 
 
 def pick_native_folder(title="Select Folder", initial_dir=None) -> str:
@@ -42,7 +49,8 @@ def pick_native_folder(title="Select Folder", initial_dir=None) -> str:
     system_name = platform.system()
     if system_name == "Darwin":
         try:
-            cmd = ['osascript', '-e', f'POSIX path of (choose folder with prompt "{title}")']
+            safe_title = _escape_applescript(title)
+            cmd = ['osascript', '-e', f'POSIX path of (choose folder with prompt "{safe_title}")']
             res = subprocess.run(cmd, capture_output=True, text=True)
             if res.returncode == 0 and res.stdout.strip():
                 return res.stdout.strip().rstrip('/')
@@ -69,7 +77,8 @@ def pick_native_files(title="Select Photo Files", initial_dir=None) -> list:
     system_name = platform.system()
     if system_name == "Darwin":
         try:
-            cmd = ['osascript', '-e', f'set f to choose file with prompt "{title}" of type {{"public.image"}} with multiple selections allowed\nset out to ""\nrepeat with anItem in f\nset out to out & (POSIX path of anItem) & linefeed\nend repeat\nreturn out']
+            safe_title = _escape_applescript(title)
+            cmd = ['osascript', '-e', f'set f to choose file with prompt "{safe_title}" of type {{"public.image"}} with multiple selections allowed\nset out to ""\nrepeat with anItem in f\nset out to out & (POSIX path of anItem) & linefeed\nend repeat\nreturn out']
             res = subprocess.run(cmd, capture_output=True, text=True)
             if res.returncode == 0 and res.stdout.strip():
                 return [p.strip() for p in res.stdout.strip().split("\n") if p.strip()]
@@ -83,7 +92,8 @@ def pick_native_files(title="Select Photo Files", initial_dir=None) -> list:
         root = tk.Tk()
         root.withdraw()
         root.attributes("-topmost", True)
-        filetypes = [("Image files", "*.jpg *.jpeg *.png *.tif *.tiff *.bmp *.webp *.dng"), ("All files", "*.*")]
+        patterns = " ".join(f"*{ext}" for ext in IMAGE_EXTENSIONS)
+        filetypes = [("Image files", patterns), ("All files", "*.*")]
         files = filedialog.askopenfilenames(title=title, initialdir=initial_dir or os.path.expanduser("~"), filetypes=filetypes)
         root.destroy()
         return [os.path.normpath(f) for f in files] if files else []
@@ -97,7 +107,9 @@ def locate_local_folder(folder_name: str, sample_files: list = None) -> str:
     if not folder_name:
         return ""
 
-    clean_name = folder_name.strip().strip('"').strip("'")
+    clean_name = sanitize_filename(os.path.basename(folder_name.strip().strip('"').strip("'")))
+    if not clean_name or clean_name in (".", ".."):
+        return ""
     home = os.path.expanduser("~")
     search_roots = [
         os.path.join(home, "Downloads"),
@@ -145,6 +157,14 @@ JOB_TRACKER = {}
 JOB_LOCK = threading.Lock()
 
 
+def _prune_jobs_locked():
+    if len(JOB_TRACKER) <= _MAX_TRACKED_JOBS:
+        return
+    finished = [jid for jid, info in JOB_TRACKER.items() if info.get("status") != "running"]
+    for jid in finished[:len(JOB_TRACKER) - _MAX_TRACKED_JOBS]:
+        del JOB_TRACKER[jid]
+
+
 def set_job_progress(job_id: str, current: int, total: int, filename: str = "", sheet: int = 1, total_sheets: int = 1, extra_msg: str = ""):
     if not job_id:
         return
@@ -152,7 +172,7 @@ def set_job_progress(job_id: str, current: int, total: int, filename: str = "", 
     if extra_msg:
         msg = extra_msg
     else:
-        msg = f"Rendering frame {current}/{total} ({pct}%): {filename}"
+        msg = f"Processing {current}/{total} ({pct}%): {filename}"
         if total_sheets > 1:
             msg += f" [Sheet {sheet}/{total_sheets}]"
 
@@ -187,6 +207,7 @@ def finish_job(job_id: str, result_data: dict = None, error: str = None):
                 "message": "Completed successfully.",
                 "result": result_data
             }
+        _prune_jobs_locked()
 
 
 class ThreadedHTTPServer(ThreadingMixIn, HTTPServer):
@@ -197,7 +218,8 @@ class AppRequestHandler(SimpleHTTPRequestHandler):
     """Handles static web assets and RESTful API endpoints."""
 
     def __init__(self, *args, **kwargs):
-        static_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
+        project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        static_dir = os.path.join(project_root, "static")
         super().__init__(*args, directory=static_dir, **kwargs)
 
     def log_message(self, format, *args):
@@ -215,7 +237,6 @@ class AppRequestHandler(SimpleHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
         self.end_headers()
         self.wfile.write(body)
@@ -228,10 +249,7 @@ class AppRequestHandler(SimpleHTTPRequestHandler):
         return json.loads(raw)
 
     def do_OPTIONS(self):
-        self.send_response(200)
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_response(204)
         self.end_headers()
 
     def do_GET(self):
@@ -256,7 +274,6 @@ class AppRequestHandler(SimpleHTTPRequestHandler):
                 "canvas_presets": CANVAS_PRESETS,
                 "themes": THEMES,
                 "default_width": DEFAULT_CANVAS_WIDTH,
-                "default_height": DEFAULT_CANVAS_HEIGHT,
                 "default_columns": DEFAULT_COLUMNS,
                 "default_rows": DEFAULT_ROWS_PER_SHEET,
                 "extensions": list(IMAGE_EXTENSIONS)
@@ -354,9 +371,7 @@ class AppRequestHandler(SimpleHTTPRequestHandler):
                     self.send_json({"error": "No files provided"}, status=400)
                     return
 
-                downloads_dir = os.path.join(os.path.expanduser("~"), "Downloads")
-                staging_base = os.path.join(downloads_dir, "FilmPhotoStaging") if os.path.exists(downloads_dir) else os.path.join(tempfile.gettempdir(), "fpo_staging")
-                staging_dir = os.path.join(staging_base, folder_name)
+                staging_dir = os.path.join(tempfile.gettempdir(), "fpo_staging", folder_name)
                 os.makedirs(staging_dir, exist_ok=True)
 
                 saved_files = []
@@ -394,18 +409,6 @@ class AppRequestHandler(SimpleHTTPRequestHandler):
                 res["pairs"] = pairs
                 res["new_folder_name"] = new_folder_name
                 self.send_json(res)
-                return
-
-            elif path == "/api/organizer/preview-names":
-                files = data.get("files", [])
-                date_str = data.get("date_str", "")
-                film_stock = data.get("film_stock", "")
-                reverse_order = bool(data.get("reverse_order", False))
-
-                pairs, new_folder_name = PhotoOrganizer.compute_file_pairs(
-                    files, date_str, film_stock, reverse_order=reverse_order
-                )
-                self.send_json({"pairs": pairs, "new_folder_name": new_folder_name})
                 return
 
             elif path == "/api/organizer/process":
@@ -459,79 +462,31 @@ class AppRequestHandler(SimpleHTTPRequestHandler):
                 folder_path = data.get("folder_path", "").strip()
                 custom_files = data.get("files", [])
 
-                found_images = []
-                roll_title = "ANALOG ROLL"
-                date_str = ""
-                film_stock = ""
+                try:
+                    scanned = scan_roll(folder_path=folder_path, custom_files=custom_files)
+                except Exception as e:
+                    self.send_json({"error": str(e)}, status=500)
+                    return
 
-                if folder_path and os.path.exists(folder_path):
-                    roll_title, date_str, film_stock = parse_folder_metadata(folder_path)
-                    try:
-                        for entry in sorted(os.listdir(folder_path)):
-                            full_path = os.path.join(folder_path, entry)
-                            if os.path.isfile(full_path) and entry.lower().endswith(IMAGE_EXTENSIONS):
-                                found_images.append(full_path)
-                    except Exception as e:
-                        self.send_json({"error": str(e)}, status=500)
-                        return
-                elif custom_files:
-                    found_images = [f for f in custom_files if os.path.exists(f) and f.lower().endswith(IMAGE_EXTENSIONS)]
-                    if found_images:
-                        roll_title, date_str, film_stock = parse_folder_metadata(os.path.dirname(found_images[0]))
-
-                # Gather dimensions and orientations
-                from PIL import Image
-                photo_details = []
-                for p in found_images:
-                    w, h, orient = 0, 0, "Land"
-                    try:
-                        with Image.open(p) as img:
-                            w, h = img.size
-                            orient = "Port" if h > w else "Land"
-                    except Exception:
-                        pass
-                    photo_details.append({
-                        "path": p,
-                        "filename": os.path.basename(p),
-                        "width": w,
-                        "height": h,
-                        "orientation": orient
-                    })
-
-                canvas_w = int(data.get("canvas_width", DEFAULT_CANVAS_WIDTH))
-                canvas_h = int(data.get("canvas_height", DEFAULT_CANVAS_HEIGHT))
-                auto_cols, auto_rows = determine_auto_grid(len(found_images), canvas_w, canvas_h)
-
-                self.send_json({
-                    "photos": photo_details,
-                    "count": len(photo_details),
-                    "roll_title": roll_title,
-                    "date_str": date_str,
-                    "film_stock": film_stock,
-                    "auto_cols": auto_cols,
-                    "auto_rows": auto_rows
-                })
+                auto_cols, auto_rows = determine_auto_grid(scanned["count"])
+                scanned["auto_cols"] = auto_cols
+                scanned["auto_rows"] = auto_rows
+                self.send_json(scanned)
                 return
 
             elif path == "/api/contact/preview":
                 config = data.get("config", {})
                 photos = data.get("photos", [])
-                page_index = int(data.get("page_index", 0))
+                cols = _safe_int(config.get("columns"), DEFAULT_COLUMNS)
+                rows = _safe_int(config.get("rows_per_sheet"), DEFAULT_ROWS_PER_SHEET)
+                page_index = _safe_int(data.get("page_index"), 0, minimum=0)
                 preview_scale = float(data.get("preview_scale", 0.12))
 
-                cols = int(config.get("columns", DEFAULT_COLUMNS))
-                rows = int(config.get("rows_per_sheet", DEFAULT_ROWS_PER_SHEET))
-                per_sheet = max(1, cols * rows)
-                total_pages = max(1, (len(photos) + per_sheet - 1) // per_sheet) if photos else 1
-
-                page_index = max(0, min(page_index, total_pages - 1))
-                page_photos = photos[page_index * per_sheet:(page_index + 1) * per_sheet]
-
+                page = paginate_photos(photos, cols, rows, page_index)
                 generator = ContactSheetGenerator(config)
                 sheet_img = generator.render_sheet(
-                    image_paths=page_photos,
-                    page_index=page_index,
-                    total_pages=total_pages,
+                    image_paths=page["page_photos"],
+                    page_index=page["page_index"],
                     is_preview=True,
                     preview_scale=preview_scale,
                     thumbnail_cache=THUMBNAIL_CACHE
@@ -545,9 +500,9 @@ class AppRequestHandler(SimpleHTTPRequestHandler):
                     "image": f"data:image/jpeg;base64,{b64_str}",
                     "width": sheet_img.width,
                     "height": sheet_img.height,
-                    "page_index": page_index,
-                    "total_pages": total_pages,
-                    "photos_on_sheet": len(page_photos)
+                    "page_index": page["page_index"],
+                    "total_pages": page["total_pages"],
+                    "photos_on_sheet": len(page["page_photos"])
                 })
                 return
 
@@ -556,7 +511,7 @@ class AppRequestHandler(SimpleHTTPRequestHandler):
                 photos = data.get("photos", [])
                 output_dir = data.get("output_dir", "").strip()
                 out_format = data.get("format", "JPEG").upper()
-                quality = int(data.get("quality", 95))
+                quality = _safe_int(data.get("quality"), 90)
                 job_id = data.get("job_id", "")
 
                 if not photos:
@@ -566,52 +521,32 @@ class AppRequestHandler(SimpleHTTPRequestHandler):
                     return
 
                 if not output_dir or not os.path.exists(output_dir):
-                    # Default to directory of first photo
                     output_dir = os.path.dirname(photos[0]) if photos else os.path.expanduser("~")
 
-                cols = int(config.get("columns", DEFAULT_COLUMNS))
-                rows = int(config.get("rows_per_sheet", DEFAULT_ROWS_PER_SHEET))
-                per_sheet = max(1, cols * rows)
-                total_pages = max(1, (len(photos) + per_sheet - 1) // per_sheet)
-                total_photos = len(photos)
+                cols = _safe_int(config.get("columns"), DEFAULT_COLUMNS)
+                rows = _safe_int(config.get("rows_per_sheet"), DEFAULT_ROWS_PER_SHEET)
+                total_pages = paginate_photos(photos, cols, rows, 0)["total_pages"]
 
                 if job_id:
-                    set_job_progress(job_id, 0, total_photos, "", sheet=1, total_sheets=total_pages, extra_msg="Initializing contact sheet generator...")
+                    set_job_progress(job_id, 0, len(photos), "", sheet=1, total_sheets=total_pages, extra_msg="Initializing contact sheet generator...")
+
+                def on_progress(overall_idx, total_photos, filename, sheet_num, total_sheets, saving):
+                    extra = f"Saving master contact sheet {sheet_num}/{total_sheets}: {filename}..." if saving else ""
+                    if not saving:
+                        pct = int((overall_idx / total_photos) * 100) if total_photos > 0 else 0
+                        extra = f"Rendering frame {overall_idx}/{total_photos} ({pct}%): {filename}"
+                        if total_sheets > 1:
+                            extra += f" [Sheet {sheet_num}/{total_sheets}]"
+                    set_job_progress(job_id, overall_idx, total_photos, filename, sheet=sheet_num, total_sheets=total_sheets, extra_msg=extra)
 
                 generator = ContactSheetGenerator(config)
-                saved_files = []
-
-                for page_idx in range(total_pages):
-                    page_photos = photos[page_idx * per_sheet:(page_idx + 1) * per_sheet]
-
-                    def on_progress(cur, total, filename):
-                        overall_idx = page_idx * per_sheet + cur
-                        set_job_progress(job_id, overall_idx, total_photos, filename, sheet=page_idx + 1, total_sheets=total_pages)
-
-                    sheet_img = generator.render_sheet(
-                        image_paths=page_photos,
-                        page_index=page_idx,
-                        total_pages=total_pages,
-                        is_preview=False,
-                        progress_callback=on_progress
-                    )
-
-                    ext = "jpg" if out_format == "JPEG" else "png"
-                    if total_pages == 1:
-                        filename = f"0contact_sheet.{ext}"
-                    else:
-                        filename = f"0contact_sheet_p{page_idx + 1}.{ext}"
-
-                    if job_id:
-                        set_job_progress(job_id, min(total_photos, (page_idx + 1) * per_sheet), total_photos, filename, sheet=page_idx + 1, total_sheets=total_pages, extra_msg=f"Saving master contact sheet {page_idx + 1}/{total_pages}: {filename}...")
-
-                    dest_path = os.path.join(output_dir, filename)
-                    if out_format == "JPEG":
-                        sheet_img.save(dest_path, format="JPEG", quality=quality, subsampling=0)
-                    else:
-                        sheet_img.save(dest_path, format="PNG", optimize=True)
-
-                    saved_files.append(dest_path)
+                saved_files = generator.save_sheets(
+                    photos=photos,
+                    output_dir=output_dir,
+                    out_format=out_format,
+                    quality=quality,
+                    progress_callback=on_progress if job_id else None
+                )
 
                 result = {
                     "success": True,
