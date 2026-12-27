@@ -1,6 +1,6 @@
 import os
 import re
-import sys
+import math
 import platform
 import subprocess
 import datetime
@@ -33,11 +33,6 @@ def get_system_font(font_name: str = "bold", size: int = 40):
                 "/System/Library/Fonts/Monaco.ttf",
                 "/System/Library/Fonts/Supplemental/Andale Mono.ttf"
             ]
-        elif font_name == "light":
-            candidates = [
-                "/System/Library/Fonts/Supplemental/Arial.ttf",
-                "/System/Library/Fonts/Helvetica.ttc"
-            ]
         else:  # regular
             candidates = [
                 "/System/Library/Fonts/Supplemental/Arial.ttf",
@@ -60,12 +55,6 @@ def get_system_font(font_name: str = "bold", size: int = 40):
                 "C:/Windows/Fonts/courbd.ttf",
                 "C:/Windows/Fonts/cour.ttf",
                 "C:/Windows/Fonts/lucon.ttf"
-            ]
-        elif font_name == "light":
-            candidates = [
-                "C:/Windows/Fonts/segoeuil.ttf",
-                "C:/Windows/Fonts/calibril.ttf",
-                "C:/Windows/Fonts/arial.ttf"
             ]
         else:  # regular
             candidates = [
@@ -155,85 +144,6 @@ def load_preview_thumbnail(img_path: str, max_dim: int = 500) -> Image.Image:
         return None
 
 
-def calculate_grid_layout(canvas_w: int, canvas_h: int, num_items: int,
-                          cols: int = 6, rows_per_sheet: int = 6,
-                          show_header: bool = True, show_captions: bool = True,
-                          margin_x: int = 350, margin_top: int = 240, margin_bottom: int = 240,
-                          header_height: int = 420, spacing_x: int = 90, spacing_y: int = 140,
-                          caption_height: int = 120, frame_aspect: float = 1.5):
-    """
-    Calculates exact bounding box coordinates for each frame on the canvas.
-    """
-    import math
-
-    items_on_sheet = min(num_items, cols * rows_per_sheet)
-    actual_rows = max(1, math.ceil(items_on_sheet / cols)) if items_on_sheet > 0 else 1
-    grid_rows = rows_per_sheet if rows_per_sheet > 0 else actual_rows
-
-    avail_w = canvas_w - (2 * margin_x)
-    actual_header_h = header_height if show_header else 0
-    avail_h = canvas_h - margin_top - margin_bottom - actual_header_h
-
-    # Available space for frames
-    total_gap_w = (cols - 1) * spacing_x
-    max_frame_w = (avail_w - total_gap_w) / cols if cols > 0 else avail_w
-
-    total_gap_h = (grid_rows - 1) * spacing_y
-    actual_caption_h = caption_height if show_captions else 0
-    total_caption_h = grid_rows * actual_caption_h
-    max_frame_h = (avail_h - total_gap_h - total_caption_h) / grid_rows if grid_rows > 0 else avail_h
-
-    # Fit 3:2 aspect ratio within the cell
-    if max_frame_h <= 0 or max_frame_w <= 0:
-        frame_w, frame_h = 100, 66
-    elif max_frame_w / max_frame_h > frame_aspect:
-        frame_h = max_frame_h
-        frame_w = frame_h * frame_aspect
-    else:
-        frame_w = max_frame_w
-        frame_h = frame_w / frame_aspect
-
-    frame_w = max(1, int(frame_w))
-    frame_h = max(1, int(frame_h))
-
-    # Calculate actual total grid dimensions
-    total_grid_w = (cols * frame_w) + total_gap_w
-    total_grid_h = (grid_rows * (frame_h + actual_caption_h)) + total_gap_h
-
-    # Center grid within available canvas space
-    start_x = int(margin_x + (avail_w - total_grid_w) / 2)
-    start_y = int(margin_top + actual_header_h + (avail_h - total_grid_h) / 2)
-
-    boxes = []
-    for i in range(items_on_sheet):
-        c = i % cols
-        r = i // cols
-        fx = start_x + c * (frame_w + spacing_x)
-        fy = start_y + r * (frame_h + actual_caption_h + spacing_y)
-        boxes.append({
-            "index": i,
-            "col": c,
-            "row": r,
-            "frame_box": (fx, fy, fx + frame_w, fy + frame_h),
-            "caption_box": (fx, fy + frame_h + 8, fx + frame_w, fy + frame_h + actual_caption_h) if show_captions else None,
-            "frame_w": frame_w,
-            "frame_h": frame_h
-        })
-
-    return {
-        "boxes": boxes,
-        "frame_w": frame_w,
-        "frame_h": frame_h,
-        "grid_w": total_grid_w,
-        "grid_h": total_grid_h,
-        "start_x": start_x,
-        "start_y": start_y,
-        "items_per_sheet": cols * rows_per_sheet,
-        "header_y": margin_top,
-        "header_h": actual_header_h
-    }
-
-
 _BW_KEYWORDS = (
     "hp5", "fp4", "ilford", "delta", "pan f", "panf", "pan 400", "pan 100",
     "tri-x", "trix", "400tx", "t-max", "tmax", "tmy", "tmx", "p3200", "double-x",
@@ -262,13 +172,12 @@ def resolve_rebate_color(rebate_tint: str, film_stock: str, roll_title: str, the
     return theme.get("rebate_amber", "#d89b42")
 
 
-def determine_auto_grid(num_photos: int, canvas_w: int, canvas_h: int) -> tuple:
+def determine_auto_grid(num_photos: int) -> tuple:
     """
     Classic 6-frame 35mm strip width:
-    - <= 36 photos: 6 columns x 6 rows (or fewer? keeps classic 6x6 max, tight rows auto-fit on render)
-    - 37+ photos: keep 6 columns and simply add exact rows needed below on one sheet.
+    - <= 36 photos: 6 columns x 6 rows
+    - 37+ photos: keep 6 columns and add exact rows needed on one sheet
     """
-    import math
     cols = 6
     if num_photos <= 36:
         return cols, 6

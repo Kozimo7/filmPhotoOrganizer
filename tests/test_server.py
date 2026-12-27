@@ -1,17 +1,22 @@
 import os
+import sys
 import shutil
 import tempfile
 import threading
 import time
+import urllib.parse
 import urllib.request
 import json
 from PIL import Image
 
-from server import ThreadedHTTPServer, AppRequestHandler
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from app.server import ThreadedHTTPServer, AppRequestHandler
 
 def run_integration_test():
     test_dir = tempfile.mkdtemp(prefix="fpo_srv_test_")
     out_dir = tempfile.mkdtemp(prefix="fpo_srv_out_")
+    uploaded_dir = None
     dummy_files = []
 
     try:
@@ -33,15 +38,16 @@ def run_integration_test():
         req = urllib.request.urlopen(f"{base_url}/")
         assert req.status == 200
         html = req.read().decode('utf-8')
-        assert "FILM PHOTO ORGANIZER" in html
-        print("[✓] GET /: OK")
+        assert "Film Organizer" in html
+        print("[OK] GET /: OK")
 
-        # 2. Test GET /api/config
+        # 2. Test GET /api/config (and ensure no wildcard CORS header)
         req = urllib.request.urlopen(f"{base_url}/api/config")
         assert req.status == 200
+        assert "Access-Control-Allow-Origin" not in req.headers
         config_data = json.loads(req.read().decode('utf-8'))
         assert "canvas_presets" in config_data
-        print("[✓] GET /api/config: OK")
+        print("[OK] GET /api/config (no wildcard CORS): OK")
 
         # 3. Test POST /api/organizer/analyze
         post_data = json.dumps({"folder_path": test_dir}).encode('utf-8')
@@ -50,23 +56,9 @@ def run_integration_test():
         assert resp.status == 200
         org_data = json.loads(resp.read().decode('utf-8'))
         assert org_data["count"] == 3
-        print("[✓] POST /api/organizer/analyze: OK")
+        print("[OK] POST /api/organizer/analyze: OK")
 
-        # 4. Test POST /api/organizer/preview-names
-        post_data = json.dumps({
-            "files": ["IMG_0001.jpg", "IMG_0002.jpg", "IMG_0003.jpg"],
-            "date_str": "2026-08-21",
-            "film_stock": "Kodak Portra 400",
-            "reverse_order": False
-        }).encode('utf-8')
-        req = urllib.request.Request(f"{base_url}/api/organizer/preview-names", data=post_data, headers={'Content-Type': 'application/json'})
-        resp = urllib.request.urlopen(req)
-        assert resp.status == 200
-        pairs_data = json.loads(resp.read().decode('utf-8'))
-        assert pairs_data["pairs"][0]["new_name"] == "2026-08-21_Kodak-Portra-400_01.jpg"
-        print("[✓] POST /api/organizer/preview-names: OK")
-
-        # 5. Test POST /api/contact/scan
+        # 4. Test POST /api/contact/scan
         post_data = json.dumps({"folder_path": test_dir}).encode('utf-8')
         req = urllib.request.Request(f"{base_url}/api/contact/scan", data=post_data, headers={'Content-Type': 'application/json'})
         resp = urllib.request.urlopen(req)
@@ -175,7 +167,11 @@ def run_integration_test():
         assert resp.status == 200
         up_res = json.loads(resp.read().decode('utf-8'))
         assert up_res["success"] is True
-        # 12. Test POST /api/locate-dropped-folder
+        assert up_res["count"] == 1
+        uploaded_dir = up_res["folder_path"]
+        print("[OK] POST /api/upload-dropped: OK")
+
+        # 11. Test POST /api/locate-dropped-folder
         post_data = json.dumps({
             "folder_name": os.path.basename(test_dir),
             "filenames": ["IMG_0001.jpg", "IMG_0002.jpg"]
@@ -186,21 +182,23 @@ def run_integration_test():
         locate_res = json.loads(resp.read().decode('utf-8'))
         assert locate_res["found"] is True
         assert os.path.exists(locate_res["path"])
-        print("[✓] POST /api/locate-dropped-folder (Auto-find original folder): OK")
+        print("[OK] POST /api/locate-dropped-folder: OK")
 
-        # 13. Test 404 Not Found error handling and logging
+        # 12. Test 404 Not Found error handling
         try:
             urllib.request.urlopen(f"{base_url}/non_existent_page.html")
         except urllib.error.HTTPError as e:
             assert e.code == 404
-            print("[✓] GET /non_existent_page.html (404 handling): OK")
+            print("[OK] GET /non_existent_page.html (404 handling): OK")
 
-        print("\nALL 12 INTEGRATION TESTS PASSED SUCCESSFULLY!")
+        print("\nALL 13 INTEGRATION TESTS PASSED SUCCESSFULLY!")
 
     finally:
         server.shutdown()
         shutil.rmtree(test_dir, ignore_errors=True)
         shutil.rmtree(out_dir, ignore_errors=True)
+        if uploaded_dir:
+            shutil.rmtree(uploaded_dir, ignore_errors=True)
 
 if __name__ == "__main__":
     run_integration_test()

@@ -1,8 +1,10 @@
 import os
 import math
+import threading
+from collections import OrderedDict
 from PIL import Image, ImageDraw, ImageOps
 
-from config import (
+from app.config import (
     DEFAULT_CANVAS_WIDTH,
     DEFAULT_COLUMNS,
     DEFAULT_ROWS_PER_SHEET,
@@ -11,7 +13,56 @@ from config import (
     DEFAULT_REBATE_TINT,
     THEMES
 )
-from utils import get_system_font, load_preview_thumbnail, resolve_rebate_color
+from app.utils import get_system_font, load_preview_thumbnail, resolve_rebate_color
+
+
+class ThumbnailCache:
+    """Thread-safe bounded LRU cache keyed by path with mtime_ns validation."""
+
+    def __init__(self, max_items: int = 256):
+        self._max_items = max(1, max_items)
+        self._lock = threading.Lock()
+        self._items = OrderedDict()
+
+    @staticmethod
+    def _mtime_ns(path: str):
+        try:
+            return os.stat(path).st_mtime_ns
+        except OSError:
+            return None
+
+    def get(self, path: str):
+        mtime = self._mtime_ns(path)
+        with self._lock:
+            entry = self._items.get(path)
+            if entry is not None and entry[0] == mtime:
+                self._items.move_to_end(path)
+                return entry[1].copy()
+        return None
+
+    def put(self, path: str, img: Image.Image):
+        mtime = self._mtime_ns(path)
+        with self._lock:
+            self._items[path] = (mtime, img)
+            self._items.move_to_end(path)
+            while len(self._items) > self._max_items:
+                self._items.popitem(last=False)
+
+
+def paginate_photos(photos: list, cols: int, rows_per_sheet: int, page_index: int = 0) -> dict:
+    """Compute sheet pagination slice and clamped page index."""
+    safe_cols = max(1, int(cols))
+    safe_rows = max(1, int(rows_per_sheet))
+    per_sheet = safe_cols * safe_rows
+    total_pages = max(1, (len(photos) + per_sheet - 1) // per_sheet) if photos else 1
+    clamped = max(0, min(int(page_index), total_pages - 1))
+    start = clamped * per_sheet
+    return {
+        "per_sheet": per_sheet,
+        "total_pages": total_pages,
+        "page_index": clamped,
+        "page_photos": photos[start:start + per_sheet]
+    }
 
 
 class ContactSheetGenerator:
@@ -52,9 +103,75 @@ class ContactSheetGenerator:
                 x += unit + gap
             idx += 1
 
-    def render_sheet(self, image_paths: list, page_index: int = 0, total_pages: int = 1,
+    @staticmethod
+    def _fit_frame(img: Image.Image, frame_w: int, frame_h: int,
+                   rotate_portrait: bool, resample) -> Image.Image:
+        """Rotate portrait scans (optional) and resize to fit inside frame box."""
+        if rotate_portrait and img.height > img.width:
+            img = img.rotate(90, expand=True)
+
+        img_w, img_h = img.size
+        img_aspect = img_w / img_h
+        target_aspect = frame_w / frame_h
+        if img_aspect > target_aspect:
+            fit_w = frame_w
+            fit_h = int(frame_w / img_aspect)
+        else:
+            fit_h = frame_h
+            fit_w = int(frame_h * img_aspect)
+
+        thumb = img.resize((max(1, fit_w), max(1, fit_h)), resample=resample)
+        if thumb.mode != "RGB":
+            thumb = thumb.convert("RGB")
+        return thumb
+
+    def save_sheets(self, photos: list, output_dir: str, out_format: str = "JPEG",
+                    quality: int = 90, progress_callback=None) -> list:
+        """Render and write all contact sheet pages for photos into output_dir."""
+        cols = max(1, int(self.config.get("columns", DEFAULT_COLUMNS)))
+        rows = max(1, int(self.config.get("rows_per_sheet", DEFAULT_ROWS_PER_SHEET)))
+        initial = paginate_photos(photos, cols, rows, 0)
+        total_pages = initial["total_pages"]
+        per_sheet = initial["per_sheet"]
+        total_photos = len(photos)
+        ext = "jpg" if out_format == "JPEG" else "png"
+        saved_files = []
+
+        for page_idx in range(total_pages):
+            page = paginate_photos(photos, cols, rows, page_idx)
+
+            def on_progress(cur, total, filename, _page_idx=page_idx):
+                if progress_callback:
+                    overall_idx = _page_idx * per_sheet + cur
+                    progress_callback(overall_idx, total_photos, filename, _page_idx + 1, total_pages, False)
+
+            sheet_img = self.render_sheet(
+                image_paths=page["page_photos"],
+                page_index=page_idx,
+                is_preview=False,
+                progress_callback=on_progress
+            )
+
+            filename = f"0contact_sheet.{ext}" if total_pages == 1 else f"0contact_sheet_p{page_idx + 1}.{ext}"
+            if progress_callback:
+                progress_callback(
+                    min(total_photos, (page_idx + 1) * per_sheet),
+                    total_photos, filename, page_idx + 1, total_pages, True
+                )
+
+            dest_path = os.path.join(output_dir, filename)
+            if out_format == "JPEG":
+                # subsampling=0 keeps colored rebate text sharp at quality 90
+                sheet_img.save(dest_path, format="JPEG", quality=quality, subsampling=0)
+            else:
+                sheet_img.save(dest_path, format="PNG", optimize=True)
+            saved_files.append(dest_path)
+
+        return saved_files
+
+    def render_sheet(self, image_paths: list, page_index: int = 0,
                      progress_callback=None, is_preview: bool = False, preview_scale: float = 0.12,
-                     thumbnail_cache: dict = None) -> Image.Image:
+                     thumbnail_cache: ThumbnailCache = None) -> Image.Image:
         canvas_w = max(800, int(self.config.get("canvas_width", DEFAULT_CANVAS_WIDTH)))
         cols = max(1, int(self.config.get("columns", DEFAULT_COLUMNS)))
         rows_per_sheet = max(1, int(self.config.get("rows_per_sheet", DEFAULT_ROWS_PER_SHEET)))
@@ -238,53 +355,22 @@ class ContactSheetGenerator:
 
                 try:
                     if is_preview:
-                        if thumbnail_cache is not None and img_path in thumbnail_cache:
-                            img = thumbnail_cache[img_path].copy()
-                        else:
+                        img = thumbnail_cache.get(img_path) if thumbnail_cache is not None else None
+                        if img is None:
                             loaded = load_preview_thumbnail(img_path, max_dim=600)
-                            if loaded:
-                                if thumbnail_cache is not None:
-                                    thumbnail_cache[img_path] = loaded
-                                img = loaded.copy()
-                            else:
+                            if not loaded:
                                 raise RuntimeError(f"Could not decode thumbnail for {img_path}")
-
-                        if rotate_portrait and img.height > img.width:
-                            img = img.rotate(90, expand=True)
-
-                        img_w, img_h = img.size
-                        img_aspect = img_w / img_h
-                        target_aspect = frame_w / frame_h
-                        if img_aspect > target_aspect:
-                            fit_w = frame_w
-                            fit_h = int(frame_w / img_aspect)
-                        else:
-                            fit_h = frame_h
-                            fit_w = int(frame_h * img_aspect)
-
-                        thumb = img.resize((max(1, fit_w), max(1, fit_h)), resample=Image.Resampling.BILINEAR)
+                            if thumbnail_cache is not None:
+                                thumbnail_cache.put(img_path, loaded)
+                            img = loaded.copy()
+                        thumb = self._fit_frame(img, frame_w, frame_h, rotate_portrait, Image.Resampling.BILINEAR)
                     else:
                         with Image.open(img_path) as orig_img:
                             img = ImageOps.exif_transpose(orig_img)
-                            if rotate_portrait and img.height > img.width:
-                                img = img.rotate(90, expand=True)
+                            thumb = self._fit_frame(img, frame_w, frame_h, rotate_portrait, Image.Resampling.LANCZOS)
 
-                            img_w, img_h = img.size
-                            img_aspect = img_w / img_h
-                            target_aspect = frame_w / frame_h
-                            if img_aspect > target_aspect:
-                                fit_w = frame_w
-                                fit_h = int(frame_w / img_aspect)
-                            else:
-                                fit_h = frame_h
-                                fit_w = int(frame_h * img_aspect)
-
-                            thumb = img.resize((max(1, fit_w), max(1, fit_h)), resample=Image.Resampling.LANCZOS)
-
-                    px = fx1 + (frame_w - fit_w) // 2
-                    py = frame_y1 + (frame_h - fit_h) // 2
-                    if thumb.mode != "RGB":
-                        thumb = thumb.convert("RGB")
+                    px = fx1 + (frame_w - thumb.width) // 2
+                    py = frame_y1 + (frame_h - thumb.height) // 2
                     canvas.paste(thumb, (px, py))
 
                 except Exception:

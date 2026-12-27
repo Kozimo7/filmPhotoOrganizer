@@ -7,6 +7,7 @@ let contactSelectedIndices = new Set();
 let previewPageIndex = 0;
 let totalPreviewPages = 1;
 let previewDebounceTimer = null;
+let latestPreviewSeq = 0;
 let isContactGenerating = false;
 
 // Zoom & Pan State
@@ -20,16 +21,11 @@ let startPanY = 0;
 // Browse Source Folder
 async function browseContactSource() {
   try {
-    const res = await fetch('/api/browse/folder', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ title: "Select Source Folder with Photos" })
-    });
-    const data = await res.json();
-    if (data.path) {
-      document.getElementById('contact-source-input').value = data.path;
-      lastActiveFolderPath = data.path;
-      loadContactFolder(data.path);
+    const chosen = await browseFolder("Select Source Folder with Photos");
+    if (chosen) {
+      document.getElementById('contact-source-input').value = chosen;
+      lastActiveFolderPath = chosen;
+      loadContactFolder(chosen);
     }
   } catch (err) {
     showToast("Error opening folder picker.", "error");
@@ -39,14 +35,9 @@ async function browseContactSource() {
 // Browse Output Folder
 async function browseContactOutput() {
   try {
-    const res = await fetch('/api/browse/folder', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ title: "Select Output Folder for Contact Sheet" })
-    });
-    const data = await res.json();
-    if (data.path) {
-      document.getElementById('contact-output-input').value = data.path;
+    const chosen = await browseFolder("Select Output Folder for Contact Sheet");
+    if (chosen) {
+      document.getElementById('contact-output-input').value = chosen;
     }
   } catch (err) {
     showToast("Error opening folder picker.", "error");
@@ -56,15 +47,10 @@ async function browseContactOutput() {
 // Add Individual Files
 async function addIndividualContactFiles() {
   try {
-    const res = await fetch('/api/browse/files', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ title: "Select Photos to Add" })
-    });
-    const data = await res.json();
-    if (data.files && data.files.length > 0) {
+    const files = await browseFiles("Select Photos to Add");
+    if (files.length > 0) {
       const existingPaths = new Set(contactPhotos.map(p => p.path));
-      const newFiles = data.files.filter(f => !existingPaths.has(f));
+      const newFiles = files.filter(f => !existingPaths.has(f));
       if (newFiles.length > 0) {
         scanContactFilesList([...contactPhotos.map(p => p.path), ...newFiles]);
       }
@@ -82,11 +68,7 @@ async function loadContactFolder(folderPath) {
     const res = await fetch('/api/contact/scan', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        folder_path: folderPath,
-        canvas_width: getSelectedCanvasWidth(),
-        canvas_height: getSelectedCanvasHeight()
-      })
+      body: JSON.stringify({ folder_path: folderPath })
     });
     const data = await res.json();
 
@@ -122,17 +104,20 @@ async function loadContactFolder(folderPath) {
 // Scan List of Files Directly
 async function scanContactFilesList(filePaths) {
   try {
+    const wasEmpty = contactPhotos.length === 0;
     const res = await fetch('/api/contact/scan', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        files: filePaths,
-        canvas_width: getSelectedCanvasWidth(),
-        canvas_height: getSelectedCanvasHeight()
-      })
+      body: JSON.stringify({ files: filePaths })
     });
     const data = await res.json();
     contactPhotos = data.photos || [];
+
+    if (wasEmpty) {
+      if (data.roll_title) document.getElementById('contact-meta-title').value = data.roll_title;
+      if (data.date_str) document.getElementById('contact-meta-date').value = data.date_str;
+      if (data.film_stock) document.getElementById('contact-meta-film').value = data.film_stock;
+    }
 
     if (data.auto_cols && data.auto_rows) {
       document.getElementById('contact-columns-input').value = data.auto_cols;
@@ -277,7 +262,12 @@ function removeSelectedQueueItems() {
 
 function removeQueueIndex(idx) {
   contactPhotos.splice(idx, 1);
-  contactSelectedIndices.delete(idx);
+  const shifted = new Set();
+  contactSelectedIndices.forEach(sel => {
+    if (sel < idx) shifted.add(sel);
+    else if (sel > idx) shifted.add(sel - 1);
+  });
+  contactSelectedIndices = shifted;
   renderContactQueueTable();
   updateContactUI();
   schedulePreviewUpdate();
@@ -287,43 +277,24 @@ function removeQueueIndex(idx) {
 function getSelectedCanvasWidth() {
   const preset = document.getElementById('contact-preset-select').value;
   if (preset === 'Custom Dimensions') {
-    return parseInt(document.getElementById('contact-custom-w').value) || 11500;
+    return parseInt(document.getElementById('contact-custom-w').value) || appConfig.defaultWidth;
   }
-  const dims = {
-    "11500 x 9200 (Archival Master - Default)": 11500,
-    "8000 x 6400 (Standard Large Print)": 8000,
-    "5750 x 4600 (Medium Print)": 5750,
-    "4000 x 3200 (Screen / Web Preview)": 4000
-  };
-  return dims[preset] || 11500;
-}
-
-function getSelectedCanvasHeight() {
-  const preset = document.getElementById('contact-preset-select').value;
-  if (preset === 'Custom Dimensions') {
-    return parseInt(document.getElementById('contact-custom-h').value) || 9200;
-  }
-  const dims = {
-    "11500 x 9200 (Archival Master - Default)": 9200,
-    "8000 x 6400 (Standard Large Print)": 6400,
-    "5750 x 4600 (Medium Print)": 4600,
-    "4000 x 3200 (Screen / Web Preview)": 3200
-  };
-  return dims[preset] || 9200;
+  const entry = appConfig.canvasPresets[preset];
+  if (Array.isArray(entry)) return entry[0];
+  const parsed = parseInt(preset, 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : appConfig.defaultWidth;
 }
 
 function onPresetChanged() {
   const preset = document.getElementById('contact-preset-select').value;
   const isCustom = preset === 'Custom Dimensions';
   document.getElementById('custom-w-group').style.display = isCustom ? 'flex' : 'none';
-  document.getElementById('custom-h-group').style.display = isCustom ? 'flex' : 'none';
   schedulePreviewUpdate();
 }
 
 function getContactConfigPayload() {
   return {
     canvas_width: getSelectedCanvasWidth(),
-    canvas_height: getSelectedCanvasHeight(),
     columns: parseInt(document.getElementById('contact-columns-input').value) || 6,
     rows_per_sheet: parseInt(document.getElementById('contact-rows-input').value) || 6,
     theme: document.getElementById('contact-theme-select').value,
@@ -352,10 +323,11 @@ function schedulePreviewUpdate(immediate = false) {
   }
 }
 
-async function requestPreviewUpdate(force = false) {
+async function requestPreviewUpdate() {
+  const reqSeq = ++latestPreviewSeq;
   if (contactPhotos.length === 0) {
     document.getElementById('preview-canvas-img').style.display = 'none';
-    document.getElementById('preview-placeholder').style.display = 'block';
+    document.getElementById('preview-placeholder').style.display = 'flex';
     updatePaginationState();
     return;
   }
@@ -379,6 +351,7 @@ async function requestPreviewUpdate(force = false) {
       })
     });
     const data = await res.json();
+    if (reqSeq !== latestPreviewSeq) return;
 
     if (data.image) {
       const img = document.getElementById('preview-canvas-img');
@@ -394,6 +367,7 @@ async function requestPreviewUpdate(force = false) {
       badge.className = "preview-status";
     }
   } catch (err) {
+    if (reqSeq !== latestPreviewSeq) return;
     badge.textContent = "Error";
     badge.className = "preview-status is-error";
   }
@@ -410,7 +384,7 @@ function changePreviewPage(delta) {
   const newPage = previewPageIndex + delta;
   if (newPage >= 0 && newPage < totalPreviewPages) {
     previewPageIndex = newPage;
-    requestPreviewUpdate(true);
+    requestPreviewUpdate();
   }
 }
 
@@ -526,43 +500,30 @@ async function generateFullContactSheet() {
   document.getElementById('contact-progress-bar').style.width = '0%';
   document.getElementById('contact-status-text').textContent = 'Starting master archival contact sheet generator...';
 
-  const jobId = 'contact_' + Date.now() + '_' + Math.random().toString(36).substr(2, 6);
-  let isPolling = true;
-
-  const pollInterval = setInterval(async () => {
-    if (!isPolling) return;
-    try {
-      const res = await fetch(`/api/jobs/${jobId}`);
-      if (!res.ok) return;
-      const job = await res.json();
-      if (job && job.status === 'running') {
-        const pct = Math.max(0, Math.min(100, job.percent || 0));
-        document.getElementById('contact-progress-bar').style.width = `${pct}%`;
-        if (job.message) {
-          document.getElementById('contact-status-text').textContent = job.message;
-        }
-      }
-    } catch (e) { }
-  }, 75);
-
   try {
     const config = getContactConfigPayload();
-    const res = await fetch('/api/contact/generate', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        config,
-        photos: contactPhotos.map(p => p.path),
-        output_dir: outputDir,
-        format: "JPEG",
-        quality: 100,
-        job_id: jobId
-      })
+    const data = await runPolledJob({
+      prefix: 'contact',
+      onProgress: (pct, msg) => {
+        document.getElementById('contact-progress-bar').style.width = `${pct}%`;
+        if (msg) document.getElementById('contact-status-text').textContent = msg;
+      },
+      run: async (jobId) => {
+        const res = await fetch('/api/contact/generate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            config,
+            photos: contactPhotos.map(p => p.path),
+            output_dir: outputDir,
+            format: "JPEG",
+            quality: 90, // matches server default; subsampling=0 keeps rebate text sharp
+            job_id: jobId
+          })
+        });
+        return await res.json();
+      }
     });
-    const data = await res.json();
-
-    isPolling = false;
-    clearInterval(pollInterval);
 
     if (data.success) {
       document.getElementById('contact-progress-bar').style.width = '100%';
@@ -574,74 +535,24 @@ async function generateFullContactSheet() {
          <div class="modal-path-box">
            <code>${escapeHtml(data.output_dir)}</code>
          </div>`,
-        () => revealActiveFolder(data.output_dir)
+        () => revealActiveFolder(data.output_dir),
+        "Open in Folder"
       );
-      document.getElementById('modal-confirm-btn').textContent = "Open in Folder";
     } else {
       document.getElementById('contact-status-text').textContent = `Generation error: ${data.error}`;
       showToast(`Error: ${data.error}`, "error");
     }
   } catch (err) {
-    isPolling = false;
-    clearInterval(pollInterval);
     document.getElementById('contact-status-text').textContent = 'Failed to generate contact sheet.';
     showToast("Failed to connect to server.", "error");
   } finally {
-    isPolling = false;
-    clearInterval(pollInterval);
     isContactGenerating = false;
-    document.getElementById('generate-contact-btn').disabled = false;
+    updateContactUI();
     setTimeout(() => {
       document.getElementById('contact-progress-container').style.display = 'none';
       document.getElementById('contact-progress-bar').style.width = '0%';
     }, 3000);
   }
-}
-
-// Drag & Drop Setup
-function setupContactDropzone() {
-  const dropzone = document.getElementById('contact-dropzone');
-  if (!dropzone) return;
-
-  ['dragenter', 'dragover'].forEach(name => {
-    dropzone.addEventListener(name, (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      dropzone.classList.add('dragover');
-    });
-  });
-
-  ['dragleave', 'drop'].forEach(name => {
-    dropzone.addEventListener(name, (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      dropzone.classList.remove('dragover');
-    });
-  });
-
-  dropzone.addEventListener('drop', async (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    dropzone.classList.remove('dragover');
-
-    try {
-      const result = await processDataTransferItems(e.dataTransfer);
-      if (result && result.folderPath) {
-        document.getElementById('contact-source-input').value = result.folderPath;
-        lastActiveFolderPath = result.folderPath;
-        loadContactFolder(result.folderPath);
-        showToast(`Loaded ${result.count ? result.count + ' ' : ''}photos into Contact Sheet Generator!`, 'success');
-      } else {
-        showToast("No supported photos found in dropped item.", "info");
-      }
-    } catch (err) {
-      showToast("Failed to process dropped files: " + err.message, "error");
-    }
-  });
-}
-
-function escapeHtml(str) {
-  return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
 // Reset / Clear Contact Sheet Generator State
@@ -683,5 +594,10 @@ window.schedulePreviewUpdate = schedulePreviewUpdate;
 
 document.addEventListener('DOMContentLoaded', () => {
   setupZoomAndPan();
-  setupContactDropzone();
+  bindDropzone('contact-dropzone', (result) => {
+    document.getElementById('contact-source-input').value = result.folderPath;
+    lastActiveFolderPath = result.folderPath;
+    loadContactFolder(result.folderPath);
+    showToast(`Loaded ${result.count ? result.count + ' ' : ''}photos into Contact Sheet Generator!`, 'success');
+  });
 });
