@@ -155,7 +155,16 @@ function renderContactQueueTable() {
   if (contactPhotos.length === 0) {
     tbody.innerHTML = `
       <tr class="empty-row">
-        <td colspan="5">No photos loaded. Select a folder or drop images above.</td>
+        <td colspan="5">
+          <div class="empty-guide">
+            <svg class="empty-icon" width="32" height="32" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.25" aria-hidden="true">
+              <rect x="4" y="4" width="24" height="24" rx="1" />
+              <path d="M4 12h24M4 20h24M12 4v24M20 4v24" />
+            </svg>
+            <div class="empty-title">Queue is empty</div>
+            <p class="empty-desc">Drop or browse photos to build contact sheets.</p>
+          </div>
+        </td>
       </tr>`;
     return;
   }
@@ -169,14 +178,14 @@ function renderContactQueueTable() {
 
     const isPort = photo.orientation === 'Port';
     tr.innerHTML = `
-      <td style="text-align: center; color: var(--text-subtle);">${idx + 1}</td>
-      <td title="${photo.path}"><strong>${escapeHtml(photo.filename)}</strong></td>
-      <td style="text-align: center; font-family: var(--font-mono); font-size: 0.76rem;">${photo.width}×${photo.height}</td>
-      <td style="text-align: center;">
+      <td class="col-index">${idx + 1}</td>
+      <td title="${escapeHtml(photo.path)}">${escapeHtml(photo.filename)}</td>
+      <td class="col-dims">${photo.width}×${photo.height}</td>
+      <td class="col-orient">
         <span class="badge-orient ${isPort ? 'port' : 'land'}">${photo.orientation}</span>
       </td>
-      <td style="text-align: center;">
-        <button class="btn-remove-row" title="Remove" onclick="event.stopPropagation(); removeQueueIndex(${idx})">✕</button>
+      <td class="col-action">
+        <button class="btn-remove-row" title="Remove" aria-label="Remove ${escapeHtml(photo.filename)}" onclick="event.stopPropagation(); removeQueueIndex(${idx})"><svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
       </td>
     `;
 
@@ -209,7 +218,7 @@ function updateContactUI() {
   totalPreviewPages = Math.max(1, Math.ceil(count / perSheet));
 
   document.getElementById('generate-contact-btn').disabled = count === 0 || isContactGenerating;
-  document.getElementById('contact-status-text').textContent = 
+  document.getElementById('contact-status-text').textContent =
     count > 0 ? `Loaded ${count} photos • ${totalPreviewPages} sheet${totalPreviewPages > 1 ? 's' : ''} (${cols}×${rows} grid)` : 'Ready. Select a folder to begin.';
 }
 
@@ -319,6 +328,7 @@ function getContactConfigPayload() {
     rows_per_sheet: parseInt(document.getElementById('contact-rows-input').value) || 6,
     theme: document.getElementById('contact-theme-select').value,
     numbering_style: document.getElementById('contact-numbering-select').value,
+    rebate_tint: document.getElementById('contact-rebate-select').value,
     rotate_portrait: document.getElementById('contact-opt-rotate').checked,
     show_header: document.getElementById('contact-opt-header').checked,
     show_captions: document.getElementById('contact-opt-captions').checked,
@@ -352,7 +362,7 @@ async function requestPreviewUpdate(force = false) {
 
   const badge = document.getElementById('preview-status-badge');
   badge.textContent = "Updating...";
-  badge.style.color = "var(--accent-amber)";
+  badge.className = "preview-status is-updating";
 
   const config = getContactConfigPayload();
   const photoPaths = contactPhotos.map(p => p.path);
@@ -380,18 +390,18 @@ async function requestPreviewUpdate(force = false) {
       previewPageIndex = data.page_index || 0;
       updatePaginationState();
 
-      badge.textContent = "Live Preview";
-      badge.style.color = "var(--accent-emerald)";
+      badge.textContent = "Live";
+      badge.className = "preview-status";
     }
   } catch (err) {
-    badge.textContent = "Preview Error";
-    badge.style.color = "var(--accent-rose)";
+    badge.textContent = "Error";
+    badge.className = "preview-status is-error";
   }
 }
 
 function updatePaginationState() {
-  document.getElementById('preview-page-indicator').textContent = 
-    contactPhotos.length > 0 ? `Sheet ${previewPageIndex + 1} of ${totalPreviewPages}` : 'Sheet 1 of 1';
+  document.getElementById('preview-page-indicator').textContent =
+    contactPhotos.length > 0 ? `Sheet ${previewPageIndex + 1} / ${totalPreviewPages}` : 'Sheet 1 / 1';
   document.getElementById('preview-prev-btn').disabled = previewPageIndex <= 0;
   document.getElementById('preview-next-btn').disabled = previewPageIndex >= totalPreviewPages - 1;
 }
@@ -502,8 +512,8 @@ function setupZoomAndPan() {
 async function generateFullContactSheet() {
   if (contactPhotos.length === 0 || isContactGenerating) return;
 
-  const outputDir = document.getElementById('contact-output-input').value.trim() || 
-                    document.getElementById('contact-source-input').value.trim();
+  const outputDir = document.getElementById('contact-output-input').value.trim() ||
+    document.getElementById('contact-source-input').value.trim();
 
   if (!outputDir) {
     showToast("Please select an output folder.", "error");
@@ -532,7 +542,7 @@ async function generateFullContactSheet() {
           document.getElementById('contact-status-text').textContent = job.message;
         }
       }
-    } catch (e) {}
+    } catch (e) { }
   }, 75);
 
   try {
@@ -545,7 +555,7 @@ async function generateFullContactSheet() {
         photos: contactPhotos.map(p => p.path),
         output_dir: outputDir,
         format: "JPEG",
-        quality: 95,
+        quality: 100,
         job_id: jobId
       })
     });
@@ -656,7 +666,7 @@ function resetContactState() {
     previewImg.style.display = 'none';
   }
   if (previewPlaceholder) {
-    previewPlaceholder.style.display = 'block';
+    previewPlaceholder.style.display = 'flex';
   }
 
   renderContactQueueTable();

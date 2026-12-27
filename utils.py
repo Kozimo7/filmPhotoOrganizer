@@ -234,27 +234,45 @@ def calculate_grid_layout(canvas_w: int, canvas_h: int, num_items: int,
     }
 
 
+_BW_KEYWORDS = (
+    "hp5", "fp4", "ilford", "delta", "pan f", "panf", "pan 400", "pan 100",
+    "tri-x", "trix", "400tx", "t-max", "tmax", "tmy", "tmx", "p3200", "double-x",
+    "doublex", "acros", "fomapan", "foma", "kentmere", "retro", "rollei",
+    "apx", "bergger", "ortho", "scala", "streetpan", "washi", "monochrome",
+    "black and white", "black & white", "b&w", "b/w", "bw"
+)
+
+
+def resolve_rebate_color(rebate_tint: str, film_stock: str, roll_title: str, theme: dict) -> str:
+    """Resolve rebate ink color: warm amber for color rolls, crisp silver for B&W."""
+    tint = (rebate_tint or "auto").lower()
+    if tint == "silver":
+        return theme.get("rebate_silver", "#dcdcd6")
+    if tint == "amber":
+        return theme.get("rebate_amber", "#d89b42")
+
+    haystack = f" {film_stock} {roll_title} ".lower()
+    # Match word-bounded 'bw' / 'b&w' / 'b/w' safely alongside film stock names
+    for kw in _BW_KEYWORDS:
+        if len(kw) <= 3:
+            if re.search(rf'(?<![a-z]){re.escape(kw)}(?![a-z])', haystack):
+                return theme.get("rebate_silver", "#dcdcd6")
+        elif kw in haystack:
+            return theme.get("rebate_silver", "#dcdcd6")
+    return theme.get("rebate_amber", "#d89b42")
+
+
 def determine_auto_grid(num_photos: int, canvas_w: int, canvas_h: int) -> tuple:
     """
-    Automatically determine optimal columns and rows:
-    - 36 or less photos: 6 columns x 6 rows (classic 36-frame 35mm contact sheet).
-    - 37 or more photos: 5 columns x 8 rows or 8 columns x 5 rows, whichever
-      fits the canvas aspect ratio and yields larger frame area.
+    Classic 6-frame 35mm strip width:
+    - <= 36 photos: 6 columns x 6 rows (or fewer? keeps classic 6x6 max, tight rows auto-fit on render)
+    - 37+ photos: keep 6 columns and simply add exact rows needed below on one sheet.
     """
+    import math
+    cols = 6
     if num_photos <= 36:
-        return 6, 6
-
-    # Compare 5 cols x 8 rows vs 8 cols x 5 rows
-    l_5x8 = calculate_grid_layout(canvas_w, canvas_h, num_photos, cols=5, rows_per_sheet=8)
-    l_8x5 = calculate_grid_layout(canvas_w, canvas_h, num_photos, cols=8, rows_per_sheet=5)
-
-    area_5x8 = l_5x8["frame_w"] * l_5x8["frame_h"]
-    area_8x5 = l_8x5["frame_w"] * l_8x5["frame_h"]
-
-    if area_8x5 >= area_5x8:
-        return 8, 5
-    else:
-        return 5, 8
+        return cols, 6
+    return cols, max(6, math.ceil(num_photos / cols))
 
 
 def sanitize_filename(name: str) -> str:

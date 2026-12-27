@@ -5,7 +5,7 @@ import unittest
 from PIL import Image
 
 from config import DEFAULT_CANVAS_WIDTH, DEFAULT_CANVAS_HEIGHT, THEMES
-from utils import parse_folder_metadata, determine_auto_grid, get_system_font, load_preview_thumbnail
+from utils import parse_folder_metadata, determine_auto_grid, get_system_font, load_preview_thumbnail, resolve_rebate_color
 from generator import ContactSheetGenerator
 from organizer import PhotoOrganizer
 
@@ -39,8 +39,19 @@ class TestFilmPhotoOrganizer(unittest.TestCase):
         cols36, rows36 = determine_auto_grid(36, 11500, 9200)
         self.assertEqual((cols36, rows36), (6, 6))
 
+        cols37, rows37 = determine_auto_grid(37, 11500, 9200)
+        self.assertEqual((cols37, rows37), (6, 7))
+
         cols40, rows40 = determine_auto_grid(40, 11500, 9200)
-        self.assertIn((cols40, rows40), [(8, 5), (5, 8)])
+        self.assertEqual((cols40, rows40), (6, 7))
+
+    def test_rebate_tint_detection(self):
+        theme = THEMES["dark"]
+        self.assertEqual(resolve_rebate_color("auto", "Kodak Portra 400", "", theme), theme["rebate_amber"])
+        self.assertEqual(resolve_rebate_color("auto", "Ilford HP5 Plus 400", "", theme), theme["rebate_silver"])
+        self.assertEqual(resolve_rebate_color("auto", "Kodak 400-2TMY", "", theme), theme["rebate_silver"])
+        self.assertEqual(resolve_rebate_color("silver", "Kodak Portra 400", "", theme), theme["rebate_silver"])
+        self.assertEqual(resolve_rebate_color("amber", "Ilford HP5 Plus", "", theme), theme["rebate_amber"])
 
     def test_fonts(self):
         font_bold = get_system_font("bold", 30)
@@ -64,17 +75,24 @@ class TestFilmPhotoOrganizer(unittest.TestCase):
         }
         generator = ContactSheetGenerator(config)
 
-        # 1. Preview render
+        # 1. Preview render (height auto-fits tight strip rows)
         preview = generator.render_sheet(self.test_images, is_preview=True, preview_scale=0.15)
         self.assertIsNotNone(preview)
         self.assertEqual(preview.width, int(4000 * 0.15))
-        self.assertEqual(preview.height, int(3200 * 0.15))
+        self.assertGreater(preview.height, 100)
 
         # 2. Master render
         master = generator.render_sheet(self.test_images, is_preview=False)
         self.assertIsNotNone(master)
         self.assertEqual(master.width, 4000)
-        self.assertEqual(master.height, 3200)
+        self.assertGreater(master.height, preview.height)
+
+        # 3. 37 frames on 6 cols adds exactly one strip row below 36 frames (no shrinking)
+        gen6 = ContactSheetGenerator({**config, "canvas_width": 4000, "columns": 6, "rows_per_sheet": 7})
+        s36 = gen6.render_sheet([self.test_images[0]] * 36, is_preview=True, preview_scale=0.15)
+        s37 = gen6.render_sheet([self.test_images[0]] * 37, is_preview=True, preview_scale=0.15)
+        self.assertEqual(s36.width, s37.width)
+        self.assertGreater(s37.height, s36.height)
 
     def test_organizer_analyze_and_pairs(self):
         analysis = PhotoOrganizer.analyze_folder(self.test_dir)
