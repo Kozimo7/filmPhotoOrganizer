@@ -147,13 +147,11 @@ function onOperationModeChanged(mode) {
   const btn = document.getElementById('process-organizer-btn');
 
   if (mode === 'inplace') {
-    outputGroup.style.opacity = '0.4';
-    outputGroup.style.pointerEvents = 'none';
-    btn.textContent = 'Rename Folder & Files';
+    outputGroup.classList.add('is-inactive');
+    btn.textContent = 'Rename Files';
   } else {
-    outputGroup.style.opacity = '1';
-    outputGroup.style.pointerEvents = 'auto';
-    btn.textContent = 'Safe Copy Photos';
+    outputGroup.classList.remove('is-inactive');
+    btn.textContent = 'Copy Files';
   }
 }
 
@@ -170,17 +168,17 @@ function renderOrganizerTable() {
     tbody.innerHTML = `
       <tr class="empty-row">
         <td colspan="4">
-          <div class="empty-guide-box">
-            <div class="empty-guide-icon" aria-hidden="true">🎞️</div>
-            <div class="empty-guide-title">No Film Scans Loaded</div>
-            <p class="empty-guide-desc">Select or drop a folder containing raw photo scans to detect frames and preview standardized archival names.</p>
-            <div class="empty-guide-formats">
-              <span class="format-title">Auto-Detects Folder Patterns:</span>
-              <div class="format-chips">
-                <code>isopatrusute_YYYY-MM-DD_Film-Stock</code>
-                <code>order-12345_YYYY-MM-DD_Film-Stock</code>
-                <code>YYYY-MM-DD_Film-Stock</code>
-              </div>
+          <div class="empty-guide">
+            <svg class="empty-icon" width="32" height="32" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.25" aria-hidden="true">
+              <rect x="3" y="6" width="26" height="20" rx="1" />
+              <path d="M8 6v20M24 6v20M3 11h5M3 16h5M3 21h5M24 11h5M24 16h5M24 21h5" />
+            </svg>
+            <div class="empty-title">No scans loaded</div>
+            <p class="empty-desc">Drop or browse a folder to preview standardized archival names.</p>
+            <div class="empty-patterns">
+              <code>isopatrusute_YYYY-MM-DD_Film-Stock</code>
+              <code>order-12345_YYYY-MM-DD_Film-Stock</code>
+              <code>YYYY-MM-DD_Film-Stock</code>
             </div>
           </div>
         </td>
@@ -196,10 +194,10 @@ function renderOrganizerTable() {
     }
 
     tr.innerHTML = `
-      <td style="text-align: center; color: var(--text-subtle);">${idx + 1}</td>
-      <td title="${pair.original}"><code>${escapeHtml(pair.original)}</code></td>
-      <td style="text-align: center; color: var(--accent-amber);">➔</td>
-      <td class="mono-target" title="${pair.new_name}"><strong>${escapeHtml(pair.new_name)}</strong></td>
+      <td class="col-index">${idx + 1}</td>
+      <td title="${escapeHtml(pair.original)}"><code>${escapeHtml(pair.original)}</code></td>
+      <td class="col-arrow" aria-hidden="true"><svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 8h10M9 4l4 4-4 4"/></svg></td>
+      <td class="mono-target" title="${escapeHtml(pair.new_name)}">${escapeHtml(pair.new_name)}</td>
     `;
 
     tr.addEventListener('click', () => {
@@ -236,7 +234,7 @@ function selectOrganizerRow(filename) {
 function updateOrganizerUI() {
   const count = organizerMatchedFiles.length;
   document.getElementById('organizer-badge').textContent = count;
-  document.getElementById('organizer-count-tag').textContent = `${count} photo${count !== 1 ? 's' : ''} detected`;
+  document.getElementById('organizer-count-tag').textContent = `${count} photo${count !== 1 ? 's' : ''}`;
 
   const filmStock = document.getElementById('organizer-film-input').value.trim();
   const canProcess = count > 0 && filmStock.length > 0 && !isOrganizerProcessing;
@@ -269,9 +267,9 @@ function startOrganizerProcessing() {
   if (organizerOperationMode === 'inplace') {
     showConfirmModal(
       "Confirm Rename In-Place",
-      `<p>This will rename all <strong>${organizerMatchedFiles.length}</strong> photos inside the folder in-place and rename the folder to:</p>
-       <p style="margin-top: 10px;"><code>${escapeHtml(targetFolderName)}</code></p>
-       <p style="margin-top: 10px; color: var(--accent-amber);">Are you sure you want to proceed?</p>`,
+      `<p>This will rename all <strong>${organizerMatchedFiles.length}</strong> photos in-place and rename the folder to:</p>
+       <div class="modal-path-box"><code>${escapeHtml(targetFolderName)}</code></div>
+       <p>Proceed with renaming?</p>`,
       () => executeOrganizerBatch()
     );
   } else {
@@ -352,8 +350,8 @@ async function executeOrganizerBatch() {
          <div class="modal-path-box">
            <code>${escapeHtml(newPath)}</code>
          </div>
-         <p style="margin-top: 10px; color: var(--accent-emerald); font-size: 0.88rem;">
-           <strong>Folder automatically loaded into Contact Sheet Generator.</strong>
+         <p style="margin-top: 10px; font-size: 12px;">
+           <strong>Loaded into Contact Sheet.</strong>
          </p>`,
         () => {
           switchMainTab('contact');
@@ -395,8 +393,9 @@ function resetOrganizerState() {
   document.getElementById('organizer-reverse-chk').checked = false;
 
   document.getElementById('organizer-badge').textContent = '0';
-  document.getElementById('organizer-count-tag').textContent = '0 photos detected';
-  document.getElementById('folder-preview-inplace').textContent = 'isopatrusute_...';
+  document.getElementById('organizer-count-tag').textContent = '0 photos';
+  const folderPreview = document.getElementById('folder-preview-inplace');
+  if (folderPreview) folderPreview.textContent = 'isopatrusute_...';
 
   // Clear thumbnail preview
   const thumbImg = document.getElementById('organizer-thumb-img');
