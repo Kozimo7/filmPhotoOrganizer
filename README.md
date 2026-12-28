@@ -6,16 +6,12 @@ An offline local desktop web utility for analog film photographers and digital a
 
 ## Quick Start
 
-Install **Python 3** (on Windows, check **Add Python to PATH**), clone the repository, and double-click the launcher for your OS — it handles everything else in one click (installs Pillow if missing, enables login auto-start, starts the server, and opens `http://127.0.0.1:8080/` in your browser):
+Install **Python 3** (on Windows, check **Add Python to PATH**), clone the repository, and double-click the launcher for your OS — it installs Pillow if missing, starts the server, and opens `http://127.0.0.1:8080/` in your browser:
 
 - **Windows:** `launchers\windows\Film Photo Organizer.bat`
   - Starts minimized and opens the browser (or just opens the browser if already running). You can also drag a film roll folder onto it.
-  - Auto-start is enabled by default via `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\Film Photo Organizer.lnk`. To disable it, delete that shortcut (`Win+R` → `shell:startup`).
 - **macOS:** `launchers/macos/Film Photo Organizer.command`
   - Runs in the background (logs to `/tmp/film_photo_organizer.log`) and opens the browser. If macOS asks for execute permission, run `chmod +x "launchers/macos/Film Photo Organizer.command"` once.
-  - Auto-start is enabled by default via `~/Library/LaunchAgents/com.filmphotoorganizer.app.plist`. To disable it, delete that file.
-
-*(If you move the repository folder, just double-click the launcher once from the new location to update the auto-start path.)*
 
 ### Terminal (All Platforms)
 
@@ -120,9 +116,9 @@ filmPhotoOrganizer/
 ├── README.md            # Project documentation
 ├── launchers/
 │   ├── macos/
-│   │   └── Film Photo Organizer.command  # 1-click launcher + auto-start (macOS)
+│   │   └── Film Photo Organizer.command  # 1-click launcher (macOS)
 │   └── windows/
-│       └── Film Photo Organizer.bat      # 1-click launcher + auto-start (Windows)
+│       └── Film Photo Organizer.bat      # 1-click launcher (Windows)
 ├── app/
 │   ├── __init__.py
 │   ├── config.py        # Single source for presets, themes, extensions & defaults
